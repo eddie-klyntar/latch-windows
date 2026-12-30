@@ -30,7 +30,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{GetMessageW, MSG, TranslateMessage, DispatchMessageW, WM_HOTKEY},
     },
 };
-use wintheon::file::{FileEntry, FileIcon, IconSize, Priority};
+use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
 const APP_VERSION: &str = "0.0.0.8";
@@ -427,7 +427,7 @@ impl Latch {
             .padding([7, 0])
             .width(Length::Fill)
             .style(|_theme, status| {
-                let border_color = if status == text_input::Status::Focused {
+                let border_color = if matches!(status, text_input::Status::Focused { .. }) {
                     BORDER_FOCUS
                 } else {
                     TRANSPARENT
