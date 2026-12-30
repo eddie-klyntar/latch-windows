@@ -14,10 +14,10 @@ use std::{
 };
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Id, Key, RichText, Sense, Stroke, Vec2,
+    self, Align2, Color32, FontId, Key, RichText, Sense, Stroke, Vec2,
 };
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, WPARAM},
+    Foundation::WPARAM,
     UI::{
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
         Shell::ShellExecuteW,
@@ -195,7 +195,8 @@ impl LatchApp {
     }
 
     fn apply_theme(ctx: &egui::Context) {
-        let mut style = (*ctx.style()).clone();
+        ctx.set_theme(egui::Theme::Dark);
+        let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
         let visuals = &mut style.visuals;
 
         *visuals = egui::Visuals::dark();
@@ -224,13 +225,20 @@ impl LatchApp {
 
         style.spacing.item_spacing = Vec2::new(10.0, 8.0);
         style.spacing.button_padding = Vec2::new(13.0, 8.0);
-        ctx.set_style(style);
+        ctx.set_style_of(egui::Theme::Dark, style);
     }
 }
 
 impl eframe::App for LatchApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // eframe invokes logic while the viewport is hidden as well, allowing
+        // the global hotkey to restore the launcher from its hidden state.
         self.process_hotkey_events(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.process_hotkey_events(&ctx);
 
         let (enter, down, up, escape, ctrl_q) = ctx.input(|input| {
             (
@@ -278,7 +286,7 @@ impl eframe::App for LatchApp {
                     .fill(BG)
                     .inner_margin(egui::Margin::same(22)),
             )
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new("◈")
@@ -339,9 +347,7 @@ impl eframe::App for LatchApp {
 
                 ui.add_space(7.0);
 
-                let search_id = Id::new("latch-search-input");
                 let search = egui::TextEdit::singleline(&mut self.query)
-                    .id(search_id)
                     .hint_text("Search applications…")
                     .desired_width(f32::INFINITY)
                     .font(egui::TextStyle::Body)
@@ -818,7 +824,7 @@ fn shell_open(path: &Path) -> Result<(), isize> {
 
     unsafe {
         let result = ShellExecuteW(
-            null_mut::<HWND>(),
+            null_mut(),
             operation.as_ptr(),
             target.as_ptr(),
             null(),
