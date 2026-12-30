@@ -18,15 +18,15 @@ use windows_sys::Win32::{
     Graphics::Gdi::GetSysColorBrush,
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Input::KeyboardAndMouse::{GetKeyState, RegisterHotKey, UnregisterHotKey},
+        Input::KeyboardAndMouse::{GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey},
         Shell::ShellExecuteW,
         WindowsAndMessaging::{
             CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetDlgItem,
             GetMessageW, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
             GetWindowTextW, IsWindowVisible, LoadCursorW, MessageBoxW, PostMessageW,
-            PostQuitMessage, RegisterClassW, SendMessageW, SetFocus, SetForegroundWindow,
-            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, UpdateWindow,
-            CREATESTRUCTW, WNDCLASSW, WNDPROC, GWLP_USERDATA, GWLP_WNDPROC,
+            PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
+            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
+            CREATESTRUCTW, WNDCLASSW, GWLP_USERDATA, GWLP_WNDPROC,
         },
     },
 };
@@ -137,7 +137,7 @@ fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
-fn run() {
+pub fn run() {
     unsafe {
         let instance = GetModuleHandleW(null());
         let class_name = wide(WINDOW_CLASS);
@@ -202,7 +202,6 @@ fn run() {
         }
 
         ShowWindow(hwnd, SW_SHOW_VALUE);
-        UpdateWindow(hwnd);
         SetForegroundWindow(hwnd);
         SetFocus(state.edit);
 
