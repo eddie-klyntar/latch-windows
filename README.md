@@ -2,28 +2,30 @@
 
 A lightweight Windows command palette built in Rust.
 
-**Application version:** 0.0.0.8
+**Application version:** 0.0.0.9
 
-## 0.0.0.8 — Iced / TinySkia interface
+## 0.0.0.9 — Compact results and higher-quality icons
 
-- Replaced hand-painted GDI typography and custom hit-testing with an actual widget/layout system.
-- Uses Iced 0.14 with the TinySkia software renderer and the crisp text feature.
-- WGPU is explicitly disabled; no GPU rendering backend is compiled.
-- Uses Segoe UI, balanced spacing, a single search surface, compact result rows and native shell icons.
-- Removed the oversized footer, app-count label, status banner and decorative UI.
-- Retains background Start Menu/Desktop/Windows Apps discovery, ranked multi-term search, icon extraction on demand and ShellExecute launching.
-- Retains the global hotkey fallback sequence: Ctrl+Alt+Space, Ctrl+Shift+Space, Alt+Shift+Space.
-- Uses a normal-level taskbar window; switching applications does not automatically minimize it.
-- Escape or the global shortcut minimizes/restores the palette. Enter launches the selected result. Ctrl+Q and Alt+F4 close the app.
+- Narrows the launcher to 680 logical pixels, closer to compact Windows command palettes.
+- Reduces search-field and result-row spacing.
+- Displays five results at a time; Up/Down moves the visible result window through every match.
+- Removes the unnecessary visible scrollbar while keeping keyboard navigation through the full result set.
+- Requests 48×48 Windows shell icons and displays them at 26×26 logical pixels with scale-down filtering.
+- Keeps the TinySkia software renderer; WGPU remains disabled.
+- Keeps the existing global hotkey, application discovery, search ranking and ShellExecute launching.
+
+## Disk activity and storage
+
+LATCH 0.0.0.9 does not create a persistent application index, icon cache, log, or configuration file. Its current discovery worker reads Desktop, Start Menu and Windows application-alias entries; icon extraction reads the shell's icon resources for visible results. The Task Manager process **Disk** column reports current I/O throughput in MB/s, not bytes of permanent storage consumed. A brief spike while discovery runs is expected; it should fall after indexing and visible icon extraction finish.
+
+The application catalogue is held in memory only for the lifetime of the process. No recursive scan of arbitrary user folders or entire drives is performed.
+
+File search is not yet implemented. It will be designed as a separate source using Windows Search/indexed locations rather than an unrestricted whole-drive crawl.
 
 ## Renderer
 
-Iced is configured with `default-features = false` and explicitly enables `tiny-skia`, `crisp`, `smol`, `image-without-codecs`, and `advanced`. The `wgpu` feature is not enabled.
-
-This is a software-rendered UI. It should provide better text and widget quality than the hand-drawn GDI prototype, but its real working-set size must be measured on Windows.
+Iced 0.14 uses the TinySkia software renderer and the `crisp` feature. WGPU is explicitly disabled. No GPU backend is compiled.
 
 ## Build
 
-GitHub Actions builds the x64 Windows executable with the MSVC target. No local MSVC or Windows SDK installation is required.
-
-Artifacts are uploaded as `latch-windows-x64` and retained for three days.
+GitHub Actions builds the x64 Windows executable with the MSVC target. No local MSVC or Windows SDK installation is required. Artifacts are uploaded as `latch-windows-x64` and retained for three days.

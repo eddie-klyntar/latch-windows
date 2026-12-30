@@ -1,4 +1,4 @@
-//! LATCH 0.0.0.8 — a compact, software-rendered Windows command palette.
+//! LATCH 0.0.0.9 — a compact, software-rendered Windows command palette.
 //!
 //! Iced + TinySkia provides a real widget/layout/text system without enabling
 //! the WGPU renderer. Application discovery, shell icon extraction, launching
@@ -19,7 +19,7 @@ use iced::{
     event,
     keyboard::{self, key::Named, Key, Modifiers},
     widget::{
-        self, button, column, container, image, row, scrollable, space, text, text_input,
+        self, button, column, container, image, row, space, text, text_input,
     },
     window, Background, Color, Element, Font, Length, Point, Size, Subscription, Task, Theme,
 };
@@ -33,7 +33,7 @@ use windows_sys::Win32::{
 use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.8";
+const APP_VERSION: &str = "0.0.0.9";
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
 const MOD_ALT: u32 = 0x0001;
@@ -42,12 +42,12 @@ const MOD_SHIFT: u32 = 0x0004;
 const MOD_NOREPEAT: u32 = 0x4000;
 
 const SEARCH_INPUT_ID: &str = "latch-search-input";
-const WINDOW_WIDTH: f32 = 760.0;
-const BASE_HEIGHT: f32 = 82.0;
-const RESULT_HEIGHT: f32 = 51.0;
-const MAX_VISIBLE_RESULTS: usize = 6;
-const WINDOW_MAX_HEIGHT: f32 = 430.0;
-const ICON_SIZE: u32 = 32;
+const WINDOW_WIDTH: f32 = 680.0;
+const BASE_HEIGHT: f32 = 76.0;
+const RESULT_HEIGHT: f32 = 44.0;
+const MAX_VISIBLE_RESULTS: usize = 5;
+const WINDOW_MAX_HEIGHT: f32 = 340.0;
+const ICON_SIZE: u32 = 48;
 
 const BG: Color = Color::from_rgb(0.055, 0.063, 0.078);
 const SURFACE: Color = Color::from_rgb(0.090, 0.102, 0.122);
@@ -183,9 +183,8 @@ impl Latch {
                 Task::none()
             }
             Message::MoveDown => {
-                let limit = self.filtered.len().min(MAX_VISIBLE_RESULTS);
-                if limit > 0 {
-                    self.selected = (self.selected + 1).min(limit - 1);
+                if !self.filtered.is_empty() {
+                    self.selected = (self.selected + 1).min(self.filtered.len() - 1);
                     self.request_visible_icons();
                 }
                 Task::none()
@@ -306,10 +305,21 @@ impl Latch {
         self.selected = 0;
     }
 
+    fn visible_start(&self) -> usize {
+        if self.filtered.len() <= MAX_VISIBLE_RESULTS {
+            0
+        } else {
+            self.selected
+                .saturating_sub(MAX_VISIBLE_RESULTS / 2)
+                .min(self.filtered.len() - MAX_VISIBLE_RESULTS)
+        }
+    }
+
     fn request_visible_icons(&mut self) {
         let visible: Vec<usize> = self
             .filtered
             .iter()
+            .skip(self.visible_start())
             .take(MAX_VISIBLE_RESULTS)
             .copied()
             .collect();
@@ -423,8 +433,8 @@ impl Latch {
             .on_input(Message::QueryChanged)
             .on_submit(Message::LaunchSelected)
             .font(UI_FONT)
-            .size(21)
-            .padding([7, 0])
+            .size(19)
+            .padding([6, 0])
             .width(Length::Fill)
             .style(|_theme, status| {
                 let border_color = if matches!(status, text_input::Status::Focused { .. }) {
@@ -458,16 +468,16 @@ impl Latch {
         };
 
         let search_row = row![
-            text("⌕").font(UI_FONT).size(28).color(MUTED),
+            text("⌕").font(UI_FONT).size(24).color(MUTED),
             search_input,
             clear_control,
         ]
-        .spacing(12)
+        .spacing(10)
         .align_y(alignment::Vertical::Center);
 
         let search_surface = container(search_row)
             .width(Length::Fill)
-            .padding([10, 16])
+            .padding([9, 14])
             .style(|_| container_style(SURFACE, BORDER, 13.0));
 
         let mut content = column![search_surface]
@@ -496,7 +506,10 @@ impl Latch {
                     .width(Length::Fill)
                     .spacing(3);
 
-                for position in 0..self.filtered.len().min(MAX_VISIBLE_RESULTS) {
+                let start = self.visible_start();
+                let end = self.filtered.len().min(start + MAX_VISIBLE_RESULTS);
+
+                for position in start..end {
                     let app_index = self.filtered[position];
                     let app = &self.apps[app_index];
                     let selected = position == self.selected;
@@ -504,8 +517,10 @@ impl Latch {
                     let icon_element: Element<'_, Message> =
                         if let Some(handle) = app.icon_handle.as_ref() {
                             image(handle.clone())
-                                .width(Length::Fixed(34.0))
-                                .height(Length::Fixed(34.0))
+                                .width(Length::Fixed(26.0))
+                                .height(Length::Fixed(26.0))
+                                .content_fit(iced::ContentFit::ScaleDown)
+                                .filter_method(image::FilterMethod::Linear)
                                 .into()
                         } else {
                             container(
@@ -514,9 +529,9 @@ impl Latch {
                                     .size(19)
                                     .color(MUTED),
                             )
-                            .width(Length::Fixed(34.0))
-                            .height(Length::Fixed(34.0))
-                            .center(34)
+                            .width(Length::Fixed(26.0))
+                            .height(Length::Fixed(26.0))
+                            .center(26)
                             .style(|_| container_style(SURFACE_HOVER, TRANSPARENT, 8.0))
                             .into()
                         };
@@ -529,12 +544,12 @@ impl Latch {
                             .color(TEXT),
                         space().width(Length::Fill),
                     ]
-                    .spacing(13)
+                    .spacing(11)
                     .align_y(alignment::Vertical::Center);
 
                     let result_button = button(row_content)
                         .width(Length::Fill)
-                        .padding([7, 12])
+                        .padding([6, 10])
                         .on_press(Message::Launch(position))
                         .style(move |_theme, status| {
                             let background = if selected {
@@ -551,7 +566,7 @@ impl Latch {
                 }
 
                 content = content.push(
-                    container(scrollable(results).height(Length::Shrink))
+                    container(results)
                         .width(Length::Fill)
                         .padding([2, 0]),
                 );
@@ -638,7 +653,7 @@ fn start_icon_worker() -> (Sender<IconRequest>, Receiver<IconResult>) {
         .name("latch-shell-icons".to_owned())
         .spawn(move || {
             while let Ok(request) = request_rx.recv() {
-                let pixels_rgba = request.icon.extract_icon_at(IconSize::Large);
+                let pixels_rgba = request.icon.extract_icon_at(IconSize::ExtraLarge);
                 let _ = result_tx.send(IconResult {
                     index: request.index,
                     pixels_rgba,

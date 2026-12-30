@@ -1,12 +1,12 @@
 [package]
 name = "latch"
-version = "0.0.8"
+version = "0.0.9"
 edition = "2021"
 description = "A lightweight, keyboard-first Windows command palette."
 license = "MIT"
 
 [package.metadata.latch]
-display-version = "0.0.0.8"
+display-version = "0.0.0.9"
 
 [[bin]]
 name = "latch"
