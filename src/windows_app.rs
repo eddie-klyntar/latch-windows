@@ -147,18 +147,28 @@ struct Palette {
     background: Color, surface: Color, hover: Color, selected: Color,
     border: Color, focus: Color, text: Color, muted: Color, accent: Color,
 }
+fn lerp_color(from: Color, to: Color, factor: f32) -> Color {
+    let t = factor.clamp(0.0, 1.0);
+    Color::from_rgba(
+        from.r + (to.r - from.r) * t,
+        from.g + (to.g - from.g) * t,
+        from.b + (to.b - from.b) * t,
+        from.a + (to.a - from.a) * t,
+    )
+}
+
 impl Palette {
     fn mix(self, other: Self, factor: f32) -> Self {
         Self {
-            background: self.background.mix(other.background, factor),
-            surface: self.surface.mix(other.surface, factor),
-            hover: self.hover.mix(other.hover, factor),
-            selected: self.selected.mix(other.selected, factor),
-            border: self.border.mix(other.border, factor),
-            focus: self.focus.mix(other.focus, factor),
-            text: self.text.mix(other.text, factor),
-            muted: self.muted.mix(other.muted, factor),
-            accent: self.accent.mix(other.accent, factor),
+            background: lerp_color(self.background, other.background, factor),
+            surface: lerp_color(self.surface, other.surface, factor),
+            hover: lerp_color(self.hover, other.hover, factor),
+            selected: lerp_color(self.selected, other.selected, factor),
+            border: lerp_color(self.border, other.border, factor),
+            focus: lerp_color(self.focus, other.focus, factor),
+            text: lerp_color(self.text, other.text, factor),
+            muted: lerp_color(self.muted, other.muted, factor),
+            accent: lerp_color(self.accent, other.accent, factor),
         }
     }
 }
@@ -738,7 +748,7 @@ impl Latch {
                     let app = &self.apps[app_index];
                     let distance = (animated_selection - position as f32).abs();
                     let selected_weight = (1.0 - distance).clamp(0.0, 1.0);
-                    let row_bg = palette.surface.mix(palette.selected, selected_weight);
+                    let row_bg = lerp_color(palette.surface, palette.selected, selected_weight);
                     let p = palette;
                     let icon_element: Element<'_, Message> =
                         if let Some(handle) = app.icon_handle.as_ref() {
@@ -762,7 +772,7 @@ impl Latch {
                         .padding(spec.row_padding).on_press(Message::Launch(position))
                         .style(move |_, status| {
                             let bg = if status == button::Status::Hovered || status == button::Status::Pressed {
-                                p.hover.mix(row_bg, 0.35)
+                                lerp_color(p.hover, row_bg, 0.35)
                             } else { row_bg };
                             button_style(status, bg.scale_alpha(results_t.max(0.3)), p.text)
                         });
