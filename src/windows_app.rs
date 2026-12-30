@@ -1,4 +1,4 @@
-//! LATCH 0.0.0.9 — a compact, software-rendered Windows command palette.
+//! LATCH 0.0.0.10 — a compact, software-rendered Windows command palette.
 //!
 //! Iced + TinySkia provides a real widget/layout/text system without enabling
 //! the WGPU renderer. Application discovery, shell icon extraction, launching
@@ -33,7 +33,7 @@ use windows_sys::Win32::{
 use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.9";
+const APP_VERSION: &str = "0.0.0.10";
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
 const MOD_ALT: u32 = 0x0001;
@@ -149,7 +149,7 @@ impl Latch {
 
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
-            iced::time::every(Duration::from_millis(100)).map(|_| Message::Poll),
+            iced::time::every(Duration::from_millis(160)).map(|_| Message::Poll),
             event::listen_with(handle_runtime_event),
         ])
     }
@@ -577,7 +577,7 @@ impl Latch {
             .width(Length::Fill)
             .height(Length::Fill)
             .padding(12)
-            .style(|_| container_style(BG, TRANSPARENT, 15.0))
+            .style(|_| container_style(BG, TRANSPARENT, 0.0))
             .into()
     }
 }
