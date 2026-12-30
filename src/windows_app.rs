@@ -271,14 +271,14 @@ impl eframe::App for LatchApp {
             self.selected = self.selected.saturating_sub(1);
         }
         if enter {
-            self.launch_selected(ctx);
+            self.launch_selected(&ctx);
         }
 
         if self.query != self.last_query {
             self.update_filter();
         }
 
-        Self::apply_theme(ctx);
+        Self::apply_theme(&ctx);
 
         egui::CentralPanel::default()
             .frame(
@@ -500,7 +500,7 @@ impl eframe::App for LatchApp {
 
                                         if response.double_clicked() {
                                             self.selected = position;
-                                            self.launch_selected(ctx);
+                                            self.launch_selected(&ctx);
                                         }
 
                                         ui.add_space(4.0);
@@ -558,7 +558,7 @@ impl eframe::App for LatchApp {
                                 )
                                 .clicked()
                             {
-                                self.launch_selected(ctx);
+                                self.launch_selected(&ctx);
                             }
                         },
                     );
