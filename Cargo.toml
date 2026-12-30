@@ -1,31 +1,30 @@
 [package]
 name = "latch"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2021"
-description = "A fast, keyboard-first Windows command palette."
+description = "A lightweight Windows command palette."
 license = "MIT"
 
 [package.metadata.latch]
-display-version = "0.0.0.4"
+display-version = "0.0.0.5"
 
 [[bin]]
 name = "latch"
 path = "src/main.rs"
 
-[dependencies]
-eframe = { version = "0.38.1", default-features = false, features = ["default_fonts", "glow"] }
-
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 wintheon = "0.1.0"
 
 [profile.release]
-opt-level = "s"
-lto = "thin"
+opt-level = "z"
+lto = true
 codegen-units = 1
 strip = true
 panic = "abort"

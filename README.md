@@ -1,37 +1,33 @@
 # LATCH
 
-A compact, keyboard-first Windows command palette built in Rust.
+A lightweight, keyboard-first Windows command palette built in Rust.
 
-Application version: 0.0.0.4
+**Application version:** 0.0.0.5
 
-## 0.0.0.4 — Focus, taskbar and memory refinement
+## 0.0.0.5 — Native Win32/GDI rewrite
 
-- Shows only a compact search field while idle; result rows appear only after typing.
-- Window height adapts to the number of matching results instead of reserving a large empty panel.
-- Removes the permanent always-on-top behaviour. The palette is foregrounded when summoned and minimizes when it loses focus.
-- Adds a taskbar entry. Clicking it restores the palette; use the taskbar menu to close it.
-- Escape minimizes the palette. Ctrl+Q or the close control exits LATCH. Alt+F4 is also supported.
-- Filters Desktop scan results to launchable shortcuts, executable files and Windows app aliases; documents and archives are excluded.
-- Extracts actual Windows shell icons asynchronously and only for visible search results.
-- Drops CPU-side icon bitmaps after uploading each visible result's texture.
-- Uses smaller 32×32 icon images and a shorter, cleaner results list.
-- Keeps global shortcut fallbacks: Ctrl+Alt+Space, Ctrl+Shift+Space, then Alt+Shift+Space.
+- Removed eframe, egui, Glow, and the GPU rendering context.
+- Replaced the UI with a custom opaque Win32/GDI surface and a borderless edit field.
+- Compact search-first layout with up to six short results.
+- Native Segoe UI text, restrained row selection, and no large banners, cards, or path labels.
+- Keeps the normal taskbar entry and minimizes when another application takes focus.
+- Can be restored from the taskbar or the registered global hotkey.
+- Escape minimizes; the in-palette close affordance, Ctrl+Q, and Alt+F4 exit.
+- Keeps Wintheon Start Menu, Desktop, and Windows Apps discovery.
+- Filters documents and archives; retains launchable shortcuts, executables and app aliases.
+- Extracts real shell icons only for visible results on a worker thread.
+- Uses a bounded icon cache that is cleared when the search changes.
 
-## Keyboard controls
+## Keyboard
 
-- Global shortcut: the registered combination shown in the result footer.
+- Global shortcut: registered combination indicated in the UI.
 - Up / Down: navigate.
-- Enter: launch selected app.
-- Escape: minimize LATCH.
-- Ctrl+Q: exit LATCH.
-- Alt+F4: exit LATCH.
-
-## Discovery
-
-LATCH uses Wintheon to enumerate the current user's Desktop, Start Menu and Windows App execution aliases. Only valid LNK shortcuts, executable files and resolved app aliases are retained. The actual icon is extracted only when a matching result becomes visible.
+- Enter: launch.
+- Escape: minimize.
+- Ctrl+Q / Alt+F4 / close affordance: exit.
 
 ## Build
 
-GitHub Actions builds the x64 Windows executable using the Windows MSVC runner. No local MSVC installation or Windows SDK is required.
+GitHub Actions builds the x64 Windows executable with the MSVC target. No local MSVC, Visual Studio, or Windows SDK installation is required.
 
-Every push to main and manual workflow dispatch creates an artifact named latch-windows-x64, retained for three days.
+Artifacts are named `latch-windows-x64` and retained for three days.

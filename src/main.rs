@@ -10,5 +10,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("LATCH 0.0.0.4 is a Windows application. Build it for x86_64-pc-windows-msvc.");
+    eprintln!("LATCH 0.0.0.5 is a Windows application. Build it for x86_64-pc-windows-msvc.");
 }
