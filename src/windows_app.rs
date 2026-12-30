@@ -268,8 +268,11 @@ impl AppState {
         if query == self.query {
             return;
         }
-
         self.query = query;
+        self.query_changed();
+    }
+
+    fn query_changed(&mut self) {
         self.icon_generation = self.icon_generation.wrapping_add(1);
 
         // Keep raster memory bounded to the current visible result set.
@@ -282,6 +285,7 @@ impl AppState {
     }
 
     fn append_text_unit(&mut self, unit: u16) {
+        let previous = self.query.clone();
         match unit {
             0x0008 => {
                 self.query.pop();
@@ -314,7 +318,9 @@ impl AppState {
             self.query = self.query.chars().take(255).collect();
         }
 
-        self.set_query(self.query.clone());
+        if self.query != previous {
+            self.query_changed();
+        }
     }
 
     fn rebuild_filter(&mut self) {
@@ -700,6 +706,7 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
 
     let mut client: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut client);
+    let old_font = SelectObject(hdc, state.font);
 
     let bg_brush = CreateSolidBrush(BG);
     FillRect(hdc, &client, bg_brush);
@@ -815,6 +822,7 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
         draw_text(hdc, client.right - count_width - 17, footer_y, &count, MUTED);
     }
 
+    SelectObject(hdc, old_font);
     EndPaint(hwnd, &paint_struct);
 }
 
@@ -937,8 +945,9 @@ unsafe extern "system" fn window_proc(
                     0
                 }
                 VK_BACK => {
-                    state.query.pop();
-                    state.set_query(state.query.clone());
+                    if state.query.pop().is_some() {
+                        state.query_changed();
+                    }
                     resize_palette(state);
                     InvalidateRect(hwnd, null(), 1);
                     0
