@@ -128,7 +128,7 @@ fn fill_diamond(
         let color = lerp_rgb(top, bottom, t);
         for x in min_x..=max_x {
             if inside_polygon(x as f32 + 0.5, y as f32 + 0.5, &points) {
-                image.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
+                image.put_pixel(x, y, image::Rgba([color[0], color[1], color[2], 255]));
             }
         }
     }
