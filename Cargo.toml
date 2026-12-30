@@ -1,16 +1,22 @@
 [package]
 name = "latch"
-version = "0.0.12"
+version = "0.0.13"
 edition = "2021"
 description = "A lightweight, keyboard-first Windows command palette."
 license = "MIT"
 
 [package.metadata.latch]
-display-version = "0.0.0.12"
+display-version = "0.0.0.13"
 
 [[bin]]
 name = "latch"
 path = "src/main.rs"
+
+[build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [dependencies]
 iced = { version = "0.14.0", default-features = false, features = [

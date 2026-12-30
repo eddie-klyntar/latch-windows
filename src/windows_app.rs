@@ -1,4 +1,4 @@
-//! LATCH 0.0.0.12 — a compact, software-rendered Windows command palette.
+//! LATCH 0.0.0.13 — a compact, software-rendered Windows command palette.
 //!
 //! Iced + TinySkia provides a real widget/layout/text system without enabling
 //! the WGPU renderer. Application discovery, shell icon extraction, launching
@@ -35,7 +35,7 @@ use windows_sys::Win32::{
 use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.12";
+const APP_VERSION: &str = "0.0.0.13";
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
 const MOD_ALT: u32 = 0x0001;
@@ -573,7 +573,7 @@ impl Latch {
             12.0 + rows as f32 * spec.row_height
         };
         let progress = self.settings_animation.interpolate_with(|v| v, self.animation_time).clamp(0.0, 1.0);
-        let settings_height = if self.settings_open || progress > 0.01 { 104.0 * progress } else { 0.0 };
+        let settings_height = if self.settings_open || progress > 0.01 { 138.0 * progress } else { 0.0 };
         (spec.base_height + results_height + settings_height).min(520.0)
     }
 
@@ -664,8 +664,15 @@ impl Latch {
         };
 
         let p = palette;
-        let settings_control: Element<'_, Message> = button(text("⚙").font(UI_FONT).size(16).color(p.muted))
-            .on_press(Message::ToggleSettings).padding([4, 8])
+        let gear_glyph = container(text("⚙").font(UI_FONT).size(16).color(p.muted))
+            .width(Length::Fixed(30.0))
+            .height(Length::Fixed(30.0))
+            .center(30.0);
+        let settings_control: Element<'_, Message> = button(gear_glyph)
+            .on_press(Message::ToggleSettings)
+            .width(Length::Fixed(34.0))
+            .height(Length::Fixed(34.0))
+            .padding(0)
             .style(move |_, status| {
                 let bg = if status == button::Status::Hovered || status == button::Status::Pressed {
                     p.hover
@@ -710,7 +717,7 @@ impl Latch {
                 let p = palette;
                 let chip = button(text(style.label()).font(UI_FONT).size(11)
                     .color(if chosen { p.text.scale_alpha(alpha) } else { muted }))
-                    .on_press(Message::SetLayout(style)).padding([6, 8])
+                    .on_press(Message::SetLayout(style)).padding([9, 13])
                     .style(move |_, status| {
                         let bg = if chosen { p.selected.scale_alpha(alpha) }
                             else if status == button::Status::Hovered { p.hover.scale_alpha(alpha) }
@@ -724,10 +731,10 @@ impl Latch {
                 themes,
                 text("LAYOUT").font(UI_FONT).size(10).color(muted),
                 layouts,
-            ].spacing(7);
+            ].spacing(9);
 
             content = content.push(
-                container(settings_panel).width(Length::Fill).padding([9, 12])
+                container(settings_panel).width(Length::Fill).padding([12, 14])
                     .style(move |_| container_style(palette.surface.scale_alpha(alpha), palette.border.scale_alpha(alpha), 11.0)),
             );
         }
@@ -1073,6 +1080,14 @@ pub fn run() -> iced::Result {
         transparent: false,
         blur: false,
         level: window::Level::Normal,
+        icon: Some(
+            window::icon::from_rgba(
+                include_bytes!(concat!(env!("OUT_DIR"), "/latch-32.rgba")).to_vec(),
+                32,
+                32,
+            )
+            .expect("embedded LATCH icon must be valid RGBA"),
+        ),
         ..Default::default()
     };
 
