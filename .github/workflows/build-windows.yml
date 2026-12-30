@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    name: Build LATCH 0.0.0.6 for Windows x64
+    name: Build LATCH 0.0.0.7 for Windows x64
     runs-on: windows-latest
 
     steps:

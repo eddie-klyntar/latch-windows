@@ -1,12 +1,12 @@
 [package]
 name = "latch"
-version = "0.0.6"
+version = "0.0.7"
 edition = "2021"
 description = "A lightweight Windows command palette."
 license = "MIT"
 
 [package.metadata.latch]
-display-version = "0.0.0.6"
+display-version = "0.0.0.7"
 
 [[bin]]
 name = "latch"
@@ -16,6 +16,7 @@ path = "src/main.rs"
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
     "Win32_System_LibraryLoader",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",

@@ -2,18 +2,21 @@
 
 A lightweight, keyboard-first Windows command palette built in Rust.
 
-**Application version:** 0.0.0.6
+**Application version:** 0.0.0.7
 
-## 0.0.0.6 — Search field and window behaviour correction
+## 0.0.0.7 — Typography and visual polish
 
-- Removed the native child EDIT control that could render as a white rectangle.
-- The query, placeholder, and caret are now drawn directly with GDI.
-- Keyboard input is handled by the palette window, with Backspace, Enter, Escape, Up/Down, and Ctrl+Q.
-- Losing activation no longer minimizes or hides LATCH. Switching apps, taking screenshots, and opening Snipping Tool leave it open behind the foreground app.
-- The taskbar button remains available. Restore from the taskbar or the global shortcut.
-- Escape explicitly minimizes the palette; the global shortcut toggles it; launching a selected app minimizes it intentionally.
-- Retains the low-memory Win32/GDI architecture with no egui, eframe, Glow, or GPU context.
-- Retains background Start Menu/Desktop/Windows Apps indexing and on-demand shell icon extraction.
+- Fixed GDI text painting: every text draw uses transparent background mode, eliminating the white rectangles behind the placeholder and close glyph.
+- Uses Segoe UI Variable with ClearType font quality.
+- Added a restrained opaque graphite palette, clearer text contrast, a quieter close affordance, and a focused/inactive search outline.
+- Requests native Windows 11 rounded window corners through DWM; no blur, mica, acrylic, or translucent backdrop.
+- Retains the low-memory Win32/GDI renderer with no egui, eframe, Glow, browser runtime, or GPU UI framework.
+- Keeps the 3 MB-class native rendering architecture as the performance target; actual working set must be measured on the user's machine.
+- Switching apps or taking screenshots does not minimize LATCH. Escape/global hotkey minimize it; launching an app minimizes intentionally.
+
+## Design references
+
+The interaction is intentionally closer to PowerToys Run and other compact launchers than to a full IDE. Zed (Rust/GPUI) and Lapce (Rust/Floem + wgpu) are visual references for restrained typography, spacing, icons, and selection states, not renderer dependencies.
 
 ## Keyboard
 

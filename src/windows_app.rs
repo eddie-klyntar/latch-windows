@@ -1,4 +1,4 @@
-//! LATCH 0.0.0.6 — lightweight Win32/GDI command palette.
+//! LATCH 0.0.0.7 — lightweight Win32/GDI command palette.
 //!
 //! The search field is drawn directly with GDI; there is no child EDIT
 //! control, egui, eframe, Glow, or GPU rendering context. Losing activation
@@ -17,11 +17,14 @@ use std::{
 
 use windows_sys::Win32::{
     Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
-    Graphics::Gdi::{
+    Graphics::{
+        Dwm::{DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE},
+        Gdi::{
         BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint,
         Ellipse, FillRect, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx,
         RoundRect, SelectObject, SetBkMode, SetTextColor, StretchDIBits, TextOutW,
         BITMAPINFO, BITMAPINFOHEADER, PAINTSTRUCT,
+        },
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
@@ -45,7 +48,7 @@ use windows_sys::Win32::{
 use wintheon::file::{FileEntry, FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.6";
+const APP_VERSION: &str = "0.0.0.7";
 const CLASS_NAME: &str = "LatchWin32Palette";
 const WINDOW_WIDTH: i32 = 620;
 const COMPACT_HEIGHT: i32 = 76;
@@ -79,15 +82,18 @@ const ICON_BG_R: u8 = 37;
 const ICON_BG_G: u8 = 40;
 const ICON_BG_B: u8 = 46;
 
-const BG: COLORREF = rgb(17, 18, 21);
-const SEARCH_BG: COLORREF = rgb(29, 31, 36);
-const ROW_SELECTED: COLORREF = rgb(40, 44, 52);
-const ROW_HOVER: COLORREF = rgb(31, 34, 39);
-const BORDER: COLORREF = rgb(49, 53, 61);
-const TEXT: COLORREF = rgb(235, 237, 241);
-const MUTED: COLORREF = rgb(137, 144, 155);
-const ACCENT: COLORREF = rgb(119, 166, 232);
-const WHITE: COLORREF = rgb(255, 255, 255);
+// LATCH's visual system: opaque graphite surfaces, restrained blue focus,
+// neutral text, and spacing borrowed from polished developer tools.
+const BG: COLORREF = rgb(15, 17, 21);
+const SEARCH_BG: COLORREF = rgb(25, 28, 34);
+const ROW_SELECTED: COLORREF = rgb(37, 44, 55);
+const ROW_HOVER: COLORREF = rgb(28, 33, 40);
+const BORDER: COLORREF = rgb(47, 53, 63);
+const ACTIVE_BORDER: COLORREF = rgb(68, 91, 124);
+const TEXT: COLORREF = rgb(235, 239, 245);
+const MUTED: COLORREF = rgb(139, 149, 162);
+const ACCENT: COLORREF = rgb(129, 176, 245);
+const WHITE: COLORREF = rgb(247, 249, 252);
 
 const PS_SOLID_VALUE: i32 = 0;
 const PS_NULL_VALUE: i32 = 5;
@@ -145,6 +151,7 @@ struct AppState {
     icon_generation: u64,
 
     visible: bool,
+    active: bool,
     hotkey_registered: bool,
     hotkey_label: String,
 }
@@ -258,6 +265,7 @@ impl AppState {
             icon_generation: 0,
 
             visible: true,
+            active: true,
             hotkey_registered: false,
             hotkey_label: "Registering…".to_owned(),
         }
@@ -585,8 +593,24 @@ unsafe fn draw_text(
     color: COLORREF,
 ) {
     let text = wide(value);
+
+    // GDI defaults to OPAQUE text backgrounds (white unless SetBkColor was
+    // changed). Transparent mode is essential for a custom-drawn search bar:
+    // otherwise every string is painted on a white rectangular patch.
+    SetBkMode(hdc, TRANSPARENT_BK);
     SetTextColor(hdc, color);
     TextOutW(hdc, x, y, text.as_ptr(), (text.len() - 1) as i32);
+}
+
+unsafe fn draw_close_glyph(hdc: *mut c_void, x: i32, y: i32) {
+    let pen = CreatePen(PS_SOLID_VALUE, 1, MUTED);
+    let old_pen = SelectObject(hdc, pen);
+    MoveToEx(hdc, x, y, null_mut());
+    LineTo(hdc, x + 9, y + 9);
+    MoveToEx(hdc, x + 9, y, null_mut());
+    LineTo(hdc, x, y + 9);
+    SelectObject(hdc, old_pen);
+    DeleteObject(pen);
 }
 
 unsafe fn draw_search_glyph(hdc: *mut c_void, x: i32, y: i32) {
@@ -698,6 +722,8 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
     let mut client: RECT = std::mem::zeroed();
     GetClientRect(hwnd, &mut client);
     let old_font = SelectObject(hdc, state.font);
+    // All GDI text must blend into the palette, never paint a solid backdrop.
+    SetBkMode(hdc, TRANSPARENT_BK);
 
     let bg_brush = CreateSolidBrush(BG);
     FillRect(hdc, &client, bg_brush);
@@ -722,7 +748,7 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
         SEARCH_TOP + SEARCH_HEIGHT,
         12,
         SEARCH_BG,
-        Some(BORDER),
+        Some(if state.active { ACTIVE_BORDER } else { BORDER }),
     );
 
     draw_search_glyph(hdc, 28, 27);
@@ -734,7 +760,15 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
         draw_caret(hdc, &state.query, state.font);
     }
 
-    draw_text(hdc, client.right - 32, 27, "×", MUTED);
+    // A quiet close affordance with a hairline divider; both are vector
+    // strokes rather than a font glyph so they render consistently.
+    let divider_pen = CreatePen(PS_SOLID_VALUE, 1, BORDER);
+    let old_divider_pen = SelectObject(hdc, divider_pen);
+    MoveToEx(hdc, client.right - 53, 22, null_mut());
+    LineTo(hdc, client.right - 53, 54);
+    SelectObject(hdc, old_divider_pen);
+    DeleteObject(divider_pen);
+    draw_close_glyph(hdc, client.right - 32, 31);
 
     if !state.query.trim().is_empty() {
         if state.indexing {
@@ -880,6 +914,17 @@ unsafe extern "system" fn window_proc(
     match message {
         WM_CREATE => {
             state.hwnd = hwnd;
+
+            // Ask Windows 11's DWM for native rounded top-level corners. This
+            // changes geometry only; the palette remains fully opaque.
+            let corner_preference: i32 = 2; // DWMWCP_ROUND
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                &corner_preference as *const i32 as *const c_void,
+                std::mem::size_of::<i32>() as u32,
+            );
+
             state.font = CreateFontW(
                 -19,
                 0,
@@ -894,7 +939,7 @@ unsafe extern "system" fn window_proc(
                 0,
                 5,
                 0,
-                wide("Segoe UI").as_ptr(),
+                wide("Segoe UI Variable").as_ptr(),
             );
             register_global_hotkey(state);
             windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(hwnd, TIMER_ID, 80, None);
@@ -939,11 +984,10 @@ unsafe extern "system" fn window_proc(
             }
         }
         WM_ACTIVATE => {
-            // Deliberately do nothing when WA_INACTIVE: launching Snipping Tool,
-            // opening another app, or taking a screenshot must not hide LATCH.
-            if (wparam & 0xFFFF) as u32 != WA_INACTIVE {
-                state.visible = true;
-            }
+            // Losing activation only softens the search outline. It must never
+            // minimize the palette: screenshots and app switching are normal.
+            state.active = (wparam & 0xFFFF) as u32 != WA_INACTIVE;
+            InvalidateRect(hwnd, null(), 1);
             0
         }
         WM_SIZE => {
