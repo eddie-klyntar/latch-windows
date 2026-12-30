@@ -776,6 +776,7 @@ impl Latch {
             .style(move |_| container_style(palette.background, Color::TRANSPARENT, 0.0))
             .into()
     }
+}
 
 fn container_style(background: Color, border_color: Color, radius: f32) -> container::Style {
     container::Style {
