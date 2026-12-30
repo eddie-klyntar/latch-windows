@@ -1052,7 +1052,7 @@ pub fn run() -> iced::Result {
     let window_settings = window::Settings {
         size: Size::new(680.0, 76.0),
         position: window::Position::SpecificWith(initial_window_position),
-        min_size: Some(Size::new(WINDOW_WIDTH, BASE_HEIGHT)),
+        min_size: Some(Size::new(600.0, 70.0)),
         max_size: Some(Size::new(840.0, 520.0)),
         visible: true,
         resizable: false,
