@@ -863,7 +863,7 @@ unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
         0,
         edit_class.as_ptr(),
         empty.as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
         58,
         21,
         WINDOW_WIDTH - 110,
