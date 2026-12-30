@@ -391,6 +391,10 @@ impl eframe::App for LatchApp {
                 ui.add_space(7.0);
 
                 let list_height = (ui.available_height() - 105.0).max(130.0);
+                // Defer double-click launches until the results iterator releases
+                // its immutable borrows of the application catalogue.
+                let mut launch_after_list: Option<usize> = None;
+
                 egui::Frame::new()
                     .fill(SURFACE)
                     .stroke(Stroke::new(1.0, BORDER))
@@ -499,8 +503,7 @@ impl eframe::App for LatchApp {
                                         }
 
                                         if response.double_clicked() {
-                                            self.selected = position;
-                                            self.launch_selected(&ctx);
+                                            launch_after_list = Some(position);
                                         }
 
                                         ui.add_space(4.0);
@@ -508,6 +511,13 @@ impl eframe::App for LatchApp {
                                 }
                             });
                     });
+
+                // The list and app-entry borrows are now out of scope, so it is
+                // safe to mutably update LatchApp and launch the selected entry.
+                if let Some(position) = launch_after_list {
+                    self.selected = position;
+                    self.launch_selected(&ctx);
+                }
 
                 ui.add_space(12.0);
 
