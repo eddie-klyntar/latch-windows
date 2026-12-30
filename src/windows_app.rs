@@ -376,7 +376,7 @@ impl LatchApp {
                     ui.add_space(8.0);
 
                     let search = egui::TextEdit::singleline(&mut self.query)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .font(FontId::proportional(17.0))
                         .hint_text(RichText::new("Search apps…").color(MUTED))
@@ -401,7 +401,7 @@ impl LatchApp {
                     let close_response = ui.add_sized(
                         Vec2::new(20.0, 28.0),
                         egui::Button::new(RichText::new("x").size(12.0).color(MUTED))
-                            .frame(egui::Frame::NONE),
+                            .frame(false),
                     );
                     if close_response.clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
