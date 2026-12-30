@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   build:
-    name: Build x64 Windows executable
+    name: Build LATCH 0.0.0.1 for Windows x64
     runs-on: windows-latest
 
     steps:
@@ -22,7 +22,11 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
+      - name: Cache Cargo build files
+        uses: Swatinem/rust-cache@v2
+
       - name: Show toolchain versions
+        shell: pwsh
         run: |
           rustc --version
           cargo --version
