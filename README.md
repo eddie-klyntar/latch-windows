@@ -2,35 +2,36 @@
 
 A compact, keyboard-first Windows command palette built in Rust.
 
-**Application version:** 0.0.0.3
+Application version: 0.0.0.4
 
-## 0.0.0.3 — Command palette redesign
+## 0.0.0.4 — Focus, taskbar and memory refinement
 
-- Replaced the oversized application catalogue with a compact, floating command palette.
-- Frameless, always-on-top window positioned near the top-centre of the primary display.
-- Idle mode contains only the search field.
-- The palette expands only after the user starts typing.
-- Results use actual Windows shell application icons; no generated initials or placeholder letters.
-- Short, ranked result rows with no noisy full filesystem paths, large section headers, or action-button toolbar.
-- Keyboard-first navigation: Up/Down, Enter to launch, Escape to close.
-- Global hotkey tries Ctrl+Alt+Space, Ctrl+Shift+Space, then Alt+Shift+Space.
-- Application discovery, shortcut resolution, Windows Apps discovery, and icon extraction use the Wintheon Windows discovery library.
-- Discovery and icon extraction run on a background thread so the search UI remains responsive.
+- Shows only a compact search field while idle; result rows appear only after typing.
+- Window height adapts to the number of matching results instead of reserving a large empty panel.
+- Removes the permanent always-on-top behaviour. The palette is foregrounded when summoned and minimizes when it loses focus.
+- Adds a taskbar entry. Clicking it restores the palette; use the taskbar menu to close it.
+- Escape minimizes the palette. Ctrl+Q or the close control exits LATCH. Alt+F4 is also supported.
+- Filters Desktop scan results to launchable shortcuts, executable files and Windows app aliases; documents and archives are excluded.
+- Extracts actual Windows shell icons asynchronously and only for visible search results.
+- Drops CPU-side icon bitmaps after uploading each visible result's texture.
+- Uses smaller 32×32 icon images and a shorter, cleaner results list.
+- Keeps global shortcut fallbacks: Ctrl+Alt+Space, Ctrl+Shift+Space, then Alt+Shift+Space.
 
 ## Keyboard controls
 
-- Global shortcut: the registered key combination displayed in the search field.
-- Up / Down: navigate results.
-- Enter: launch selected application.
-- Escape: hide the palette.
-- Ctrl+Q: quit.
+- Global shortcut: the registered combination shown in the result footer.
+- Up / Down: navigate.
+- Enter: launch selected app.
+- Escape: minimize LATCH.
+- Ctrl+Q: exit LATCH.
+- Alt+F4: exit LATCH.
+
+## Discovery
+
+LATCH uses Wintheon to enumerate the current user's Desktop, Start Menu and Windows App execution aliases. Only valid LNK shortcuts, executable files and resolved app aliases are retained. The actual icon is extracted only when a matching result becomes visible.
 
 ## Build
 
-The project is built on GitHub Actions with the x64 Windows MSVC target. A local MSVC installation or Windows SDK is not required.
+GitHub Actions builds the x64 Windows executable using the Windows MSVC runner. No local MSVC installation or Windows SDK is required.
 
-Pushes to main and manual workflow dispatches create the Windows executable artifact named latch-windows-x64. Artifacts are retained for three days.
-
-## Versioning
-
-Cargo package versions use three-component Semantic Versioning, so Cargo.toml uses 0.0.3 while the user-facing application version is 0.0.0.3.
+Every push to main and manual workflow dispatch creates an artifact named latch-windows-x64, retained for three days.

@@ -1,8 +1,9 @@
-//! LATCH 0.0.0.3 — a compact Windows command palette.
+//! LATCH 0.0.0.4 — a focused, minimal Windows command palette.
 //!
-//! The idle window is a single search field. Typing expands it into a short,
-//! ranked list of launchable applications with their real Windows shell icons.
-//! Discovery and icon extraction happen off the UI thread via wintheon.
+//! Discovery only collects launchable entries. Shell icons are extracted
+//! asynchronously and only for visible search results, keeping startup and
+//! steady-state memory use down. The palette minimizes when it loses focus
+//! and remains available from the taskbar and global hotkey.
 
 use std::{
     collections::HashSet,
@@ -23,10 +24,10 @@ use windows_sys::Win32::{
         },
     },
 };
-use wintheon::file::{IconSize, Priority};
+use wintheon::file::{FileEntry, FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.3";
+const APP_VERSION: &str = "0.0.0.4";
 
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
@@ -36,36 +37,49 @@ const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const MOD_NOREPEAT: u32 = 0x4000;
 
-const WIN_W: f32 = 680.0;
-const WIN_H_COMPACT: f32 = 88.0;
-const WIN_H_EXPANDED: f32 = 450.0;
-const WIN_TOP_RATIO: f32 = 0.22;
+const WIN_W: f32 = 620.0;
+const WIN_H_COMPACT: f32 = 76.0;
+const WIN_H_MAX: f32 = 390.0;
+const WIN_TOP_RATIO: f32 = 0.16;
 
-const ICON_PIXELS: usize = 48;
-const ICON_DISPLAY: f32 = 34.0;
-const ROW_HEIGHT: f32 = 50.0;
+const ICON_PIXELS: usize = 32;
+const ICON_DISPLAY: f32 = 30.0;
+const ROW_HEIGHT: f32 = 43.0;
+const ROW_GAP: f32 = 2.0;
+const MAX_VISIBLE_RESULTS: usize = 6;
+const FOOTER_HEIGHT: f32 = 25.0;
 
 const WINDOW_BG: Color32 = Color32::from_rgb(19, 20, 23);
 const SEARCH_BG: Color32 = Color32::from_rgb(31, 33, 38);
-const ROW_BG: Color32 = Color32::from_rgb(25, 27, 31);
-const ROW_HOVER: Color32 = Color32::from_rgb(34, 37, 43);
-const ROW_SELECTED: Color32 = Color32::from_rgb(43, 47, 55);
-const BORDER: Color32 = Color32::from_rgb(53, 57, 65);
-const TEXT: Color32 = Color32::from_rgb(238, 239, 242);
-const MUTED: Color32 = Color32::from_rgb(145, 150, 160);
-const ACCENT: Color32 = Color32::from_rgb(122, 169, 235);
+const ROW_HOVER: Color32 = Color32::from_rgb(31, 34, 40);
+const ROW_SELECTED: Color32 = Color32::from_rgb(39, 43, 51);
+const BORDER: Color32 = Color32::from_rgb(48, 51, 58);
+const TEXT: Color32 = Color32::from_rgb(235, 237, 240);
+const MUTED: Color32 = Color32::from_rgb(139, 145, 155);
+const ACCENT: Color32 = Color32::from_rgb(132, 173, 231);
 
 struct DiscoveredApp {
     name: String,
     launch_path: PathBuf,
-    icon_rgba: Option<Vec<u8>>,
+    icon: Option<FileIcon>,
 }
 
 struct AppEntry {
     name: String,
     launch_path: PathBuf,
-    icon_rgba: Option<Vec<u8>>,
+    icon: Option<FileIcon>,
+    icon_requested: bool,
     texture: Option<egui::TextureHandle>,
+}
+
+struct IconRequest {
+    app_index: usize,
+    icon: FileIcon,
+}
+
+struct IconResult {
+    app_index: usize,
+    pixels: Option<Vec<u8>>,
 }
 
 enum HotkeyEvent {
@@ -86,9 +100,14 @@ struct LatchApp {
     discovery_receiver: Receiver<Vec<DiscoveredApp>>,
     discovery_loading: bool,
 
+    icon_request_sender: Sender<IconRequest>,
+    icon_result_receiver: Receiver<IconResult>,
+
     visible: bool,
+    focus_watch_armed: bool,
     request_focus: bool,
-    last_compact: bool,
+    last_height: f32,
+    launch_after_frame: bool,
 }
 
 impl LatchApp {
@@ -98,6 +117,10 @@ impl LatchApp {
 
         let (discovery_sender, discovery_receiver) = mpsc::channel();
         start_discovery_worker(discovery_sender);
+
+        let (icon_request_sender, icon_request_receiver) = mpsc::channel();
+        let (icon_result_sender, icon_result_receiver) = mpsc::channel();
+        start_icon_worker(icon_request_receiver, icon_result_sender);
 
         Self {
             query: String::new(),
@@ -111,9 +134,14 @@ impl LatchApp {
             discovery_receiver,
             discovery_loading: true,
 
+            icon_request_sender,
+            icon_result_receiver,
+
             visible: true,
+            focus_watch_armed: false,
             request_focus: true,
-            last_compact: true,
+            last_height: WIN_H_COMPACT,
+            launch_after_frame: false,
         }
     }
 
@@ -128,7 +156,7 @@ impl LatchApp {
                 }
                 HotkeyEvent::Pressed => {
                     if self.visible {
-                        self.hide(ctx);
+                        self.minimize(ctx);
                     } else {
                         self.show(ctx);
                     }
@@ -142,53 +170,90 @@ impl LatchApp {
                 .map(|app| AppEntry {
                     name: app.name,
                     launch_path: app.launch_path,
-                    icon_rgba: app.icon_rgba,
+                    icon: app.icon,
+                    icon_requested: false,
                     texture: None,
                 })
                 .collect();
 
             self.discovery_loading = false;
             self.update_filter();
+            self.apply_window_height(ctx);
+            ctx.request_repaint();
+        }
+
+        while let Ok(result) = self.icon_result_receiver.try_recv() {
+            let Some(app) = self.apps.get_mut(result.app_index) else {
+                continue;
+            };
+
+            if let Some(pixels) = result.pixels {
+                if pixels.len() == ICON_PIXELS * ICON_PIXELS * 4 {
+                    let image = egui::ColorImage::from_rgba_unmultiplied(
+                        [ICON_PIXELS, ICON_PIXELS],
+                        &pixels,
+                    );
+                    app.texture = Some(ctx.load_texture(
+                        format!("latch-app-icon-{}", result.app_index),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            }
+
             ctx.request_repaint();
         }
     }
 
     fn show(&mut self, ctx: &egui::Context) {
         self.visible = true;
+        self.focus_watch_armed = false;
         self.query.clear();
         self.last_query.clear();
         self.filtered.clear();
         self.selected = 0;
         self.request_focus = true;
-        self.apply_compact_state(ctx);
+        self.apply_window_height(ctx);
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
-    fn hide(&mut self, ctx: &egui::Context) {
+    fn minimize(&mut self, ctx: &egui::Context) {
         self.visible = false;
+        self.focus_watch_armed = false;
         self.query.clear();
         self.last_query.clear();
         self.filtered.clear();
         self.selected = 0;
-        self.apply_compact_state(ctx);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        self.apply_window_height(ctx);
+
+        // Minimize rather than hide: the taskbar button remains available,
+        // so LATCH can be restored or closed without Task Manager.
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
 
-    fn apply_compact_state(&mut self, ctx: &egui::Context) {
-        let compact = self.query.trim().is_empty();
-        if compact == self.last_compact {
-            return;
-        }
-
-        self.last_compact = compact;
-        let height = if compact {
+    fn apply_window_height(&mut self, ctx: &egui::Context) {
+        let height = if self.query.trim().is_empty() {
             WIN_H_COMPACT
         } else {
-            WIN_H_EXPANDED
+            let rows = if self.discovery_loading {
+                1
+            } else {
+                self.filtered.len().clamp(1, MAX_VISIBLE_RESULTS)
+            };
+
+            (WIN_H_COMPACT
+                + rows as f32 * (ROW_HEIGHT + ROW_GAP)
+                + FOOTER_HEIGHT)
+                .min(WIN_H_MAX)
         };
 
-        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(WIN_W, height)));
+        if (height - self.last_height).abs() > 1.0 {
+            self.last_height = height;
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(WIN_W, height)));
+        }
     }
 
     fn update_filter(&mut self) {
@@ -208,10 +273,15 @@ impl LatchApp {
                         0
                     } else if name.starts_with(&query) {
                         1
-                    } else if name.contains(&query) {
+                    } else if name
+                        .split(|character: char| !character.is_alphanumeric())
+                        .any(|word| word.starts_with(&query))
+                    {
                         2
-                    } else if terms.iter().all(|term| name.contains(term)) {
+                    } else if name.contains(&query) {
                         3
+                    } else if terms.iter().all(|term| name.contains(term)) {
+                        4
                     } else {
                         return None;
                     };
@@ -242,9 +312,34 @@ impl LatchApp {
         };
 
         let path = self.apps[app_index].launch_path.clone();
-        match shell_open(&path) {
-            Ok(()) => self.hide(ctx),
-            Err(_) => {}
+        if shell_open(&path).is_ok() {
+            self.minimize(ctx);
+        }
+    }
+
+    fn request_visible_icon(&mut self, app_index: usize) {
+        let Some(app) = self.apps.get_mut(app_index) else {
+            return;
+        };
+
+        if app.icon_requested || app.texture.is_some() {
+            return;
+        }
+
+        let Some(icon) = app.icon.clone() else {
+            app.icon_requested = true;
+            return;
+        };
+
+        app.icon_requested = true;
+        if self
+            .icon_request_sender
+            .send(IconRequest { app_index, icon })
+            .is_err()
+        {
+            if let Some(app) = self.apps.get_mut(app_index) {
+                app.icon_requested = false;
+            }
         }
     }
 
@@ -257,38 +352,38 @@ impl LatchApp {
         style.visuals.window_fill = WINDOW_BG;
         style.visuals.extreme_bg_color = WINDOW_BG;
         style.visuals.override_text_color = Some(TEXT);
-        style.visuals.selection.bg_fill = Color32::from_rgb(57, 73, 96);
+        style.visuals.selection.bg_fill = ROW_SELECTED;
         style.visuals.selection.stroke = Stroke::new(1.0, ACCENT);
 
-        style.spacing.item_spacing = Vec2::new(8.0, 5.0);
-        style.spacing.button_padding = Vec2::new(8.0, 5.0);
+        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        style.spacing.button_padding = Vec2::new(6.0, 4.0);
 
         ctx.set_style_of(egui::Theme::Dark, style);
     }
 
-    fn render_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+    fn render_search(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new()
             .fill(SEARCH_BG)
             .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(egui::CornerRadius::same(13))
-            .inner_margin(egui::Margin::symmetric(15, 9))
+            .corner_radius(egui::CornerRadius::same(12))
+            .inner_margin(egui::Margin::symmetric(14, 8))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (icon_rect, _) =
-                        ui.allocate_exact_size(Vec2::new(26.0, 30.0), Sense::hover());
+                        ui.allocate_exact_size(Vec2::new(24.0, 30.0), Sense::hover());
                     draw_search_icon(ui.painter(), icon_rect.center());
 
-                    ui.add_space(7.0);
+                    ui.add_space(8.0);
 
                     let search = egui::TextEdit::singleline(&mut self.query)
                         .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
-                        .font(FontId::proportional(18.0))
-                        .hint_text(RichText::new("Start typing…").color(MUTED))
+                        .font(FontId::proportional(17.0))
+                        .hint_text(RichText::new("Search apps…").color(MUTED))
                         .desired_width(f32::INFINITY);
 
                     let response = ui.add_sized(
-                        Vec2::new(ui.available_width() - 115.0, 34.0),
+                        Vec2::new(ui.available_width() - 24.0, 32.0),
                         search,
                     );
 
@@ -299,41 +394,40 @@ impl LatchApp {
 
                     if response.changed() || self.query != self.last_query {
                         self.update_filter();
-                        self.apply_compact_state(ctx);
                     }
 
-                    ui.add_space(8.0);
-                    ui.separator();
-                    ui.add_space(7.0);
+                    ui.add_space(4.0);
 
-                    ui.label(
-                        RichText::new(self.hotkey_label.to_uppercase())
-                            .size(9.0)
-                            .color(MUTED),
+                    let close_response = ui.add_sized(
+                        Vec2::new(20.0, 28.0),
+                        egui::Button::new(RichText::new("x").size(12.0).color(MUTED))
+                            .frame(egui::Frame::NONE),
                     );
+                    if close_response.clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    close_response.on_hover_text("Exit LATCH");
                 });
             });
     }
 
-    fn render_results(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<usize> {
-        let mut launch_after_list = None;
-
-        ui.add_space(8.0);
+    fn render_results(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(5.0);
 
         egui::ScrollArea::vertical()
             .id_salt("latch-command-results")
             .auto_shrink([false, false])
-            .max_height(318.0)
+            .max_height(MAX_VISIBLE_RESULTS as f32 * (ROW_HEIGHT + ROW_GAP) + 4.0)
             .show(ui, |ui| {
                 if self.discovery_loading {
-                    ui.add_space(22.0);
-                    ui.label(RichText::new("Indexing applications…").size(13.0).color(MUTED));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Searching applications…").size(12.5).color(MUTED));
                     return;
                 }
 
                 if self.filtered.is_empty() {
-                    ui.add_space(22.0);
-                    ui.label(RichText::new("No matching applications").size(13.0).color(MUTED));
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("No matching applications").size(12.5).color(MUTED));
                     return;
                 }
 
@@ -357,14 +451,14 @@ impl LatchApp {
 
                     ui.painter().rect_filled(
                         rect,
-                        egui::CornerRadius::same(8),
+                        egui::CornerRadius::same(7),
                         fill,
                     );
 
                     if selected {
                         let marker = egui::Rect::from_min_size(
-                            rect.min + Vec2::new(0.0, 10.0),
-                            Vec2::new(2.0, ROW_HEIGHT - 20.0),
+                            rect.min + Vec2::new(0.0, 9.0),
+                            Vec2::new(2.0, ROW_HEIGHT - 18.0),
                         );
                         ui.painter().rect_filled(
                             marker,
@@ -373,30 +467,17 @@ impl LatchApp {
                         );
                     }
 
-                    // Load the already-extracted Windows icon into egui only
-                    // when the result row is actually being displayed.
-                    if self.apps[app_index].texture.is_none() {
-                        if let Some(pixels) = self.apps[app_index].icon_rgba.as_ref() {
-                            if pixels.len() == ICON_PIXELS * ICON_PIXELS * 4 {
-                                let image = egui::ColorImage::from_rgba_unmultiplied(
-                                    [ICON_PIXELS, ICON_PIXELS],
-                                    pixels,
-                                );
-                                self.apps[app_index].texture = Some(ctx.load_texture(
-                                    format!("latch-app-icon-{app_index}"),
-                                    image,
-                                    egui::TextureOptions::LINEAR,
-                                ));
-                            }
-                        }
+                    if ui.is_rect_visible(rect) {
+                        self.request_visible_icon(app_index);
                     }
 
+                    let texture = self.apps[app_index].texture.clone();
                     let icon_rect = egui::Rect::from_min_size(
-                        rect.min + Vec2::new(12.0, (ROW_HEIGHT - ICON_DISPLAY) / 2.0),
+                        rect.min + Vec2::new(10.0, (ROW_HEIGHT - ICON_DISPLAY) / 2.0),
                         Vec2::splat(ICON_DISPLAY),
                     );
 
-                    if let Some(texture) = self.apps[app_index].texture.as_ref() {
+                    if let Some(texture) = texture {
                         ui.painter().image(
                             texture.id(),
                             icon_rect,
@@ -412,54 +493,42 @@ impl LatchApp {
 
                     let name = self.apps[app_index].name.clone();
                     ui.painter().text(
-                        rect.min + Vec2::new(58.0, ROW_HEIGHT / 2.0),
+                        rect.min + Vec2::new(54.0, ROW_HEIGHT / 2.0),
                         Align2::LEFT_CENTER,
                         name,
-                        FontId::proportional(14.5),
+                        FontId::proportional(14.0),
                         if selected { Color32::WHITE } else { TEXT },
                     );
-
-                    if selected {
-                        ui.painter().text(
-                            rect.right_top() + Vec2::new(-18.0, ROW_HEIGHT / 2.0),
-                            Align2::RIGHT_CENTER,
-                            "↵",
-                            FontId::proportional(15.0),
-                            MUTED,
-                        );
-                    }
 
                     if response.clicked() {
                         self.selected = position;
                     }
 
                     if response.double_clicked() {
-                        launch_after_list = Some(position);
+                        self.selected = position;
+                        self.launch_after_frame = true;
                     }
 
-                    ui.add_space(2.0);
+                    ui.add_space(ROW_GAP);
                 }
             });
-
-        launch_after_list
     }
 
     fn render_footer(&self, ui: &mut egui::Ui) {
-        ui.add_space(5.0);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            footer_hint(ui, "↑ ↓", "Navigate");
-            footer_hint(ui, "↵", "Open");
-            footer_hint(ui, "ESC", "Close");
+            footer_hint(ui, "UP/DOWN", "Navigate");
+            footer_hint(ui, "ENTER", "Open");
+            footer_hint(ui, "ESC", "Hide");
+
             ui.with_layout(
                 egui::Layout::right_to_left(egui::Align::Center),
                 |ui| {
-                    if !self.discovery_loading {
-                        ui.label(
-                            RichText::new(format!("{} apps", self.apps.len()))
-                                .size(9.0)
-                                .color(MUTED),
-                        );
-                    }
+                    ui.label(
+                        RichText::new(&self.hotkey_label)
+                            .size(9.0)
+                            .color(MUTED),
+                    );
                 },
             );
         });
@@ -469,11 +538,33 @@ impl LatchApp {
 impl eframe::App for LatchApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.process_background_events(ctx);
+
+        if self.visible {
+            let focused = ctx.input(|input| input.focused);
+            if focused {
+                self.focus_watch_armed = true;
+            } else if self.focus_watch_armed {
+                self.minimize(ctx);
+            }
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.process_background_events(&ctx);
+
+        let focused = ctx.input(|input| input.focused);
+        if !self.visible && focused {
+            // Clicking the taskbar item restores the palette too.
+            self.visible = true;
+            self.focus_watch_armed = true;
+            self.request_focus = true;
+        } else if self.visible && focused {
+            self.focus_watch_armed = true;
+        } else if self.visible && !focused && self.focus_watch_armed {
+            self.minimize(&ctx);
+            return;
+        }
 
         let (down, up, enter, escape, ctrl_q) = ctx.input_mut(|input| {
             (
@@ -486,7 +577,7 @@ impl eframe::App for LatchApp {
         });
 
         if escape {
-            self.hide(&ctx);
+            self.minimize(&ctx);
             return;
         }
 
@@ -519,49 +610,50 @@ impl eframe::App for LatchApp {
                 egui::Frame::new()
                     .fill(WINDOW_BG)
                     .stroke(Stroke::new(1.0, BORDER))
-                    .corner_radius(egui::CornerRadius::same(14))
-                    .inner_margin(egui::Margin::same(12))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(9))
                     .show(ui, |ui| {
-                        self.render_search(ui, &ctx);
+                        self.render_search(ui);
 
                         if !self.query.trim().is_empty() {
-                            if let Some(position) = self.render_results(ui, &ctx) {
-                                self.selected = position;
-                                self.launch_selected(&ctx);
-                            }
+                            self.render_results(ui);
                             self.render_footer(ui);
                         }
                     });
             });
 
-        // The search widget may have changed the query during this frame.
-        self.apply_compact_state(&ctx);
+        self.apply_window_height(&ctx);
 
         if enter && !self.filtered.is_empty() {
             self.launch_selected(&ctx);
         }
 
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        if self.launch_after_frame {
+            self.launch_after_frame = false;
+            self.launch_selected(&ctx);
+        }
+
+        ctx.request_repaint_after(std::time::Duration::from_millis(120));
     }
 }
 
 fn footer_hint(ui: &mut egui::Ui, key: &str, description: &str) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(key).size(9.0).strong().color(ACCENT));
-        ui.label(RichText::new(description).size(9.0).color(MUTED));
+        ui.label(RichText::new(key).size(8.5).strong().color(ACCENT));
+        ui.label(RichText::new(description).size(8.5).color(MUTED));
     });
-    ui.add_space(10.0);
+    ui.add_space(8.0);
 }
 
 fn draw_search_icon(painter: &egui::Painter, center: egui::Pos2) {
     painter.circle_stroke(
         center + Vec2::new(-2.0, -2.0),
-        7.0,
-        Stroke::new(1.8, MUTED),
+        6.5,
+        Stroke::new(1.7, MUTED),
     );
     painter.line_segment(
-        [center + Vec2::new(3.0, 3.0), center + Vec2::new(9.0, 9.0)],
-        Stroke::new(1.8, MUTED),
+        [center + Vec2::new(3.0, 3.0), center + Vec2::new(8.0, 8.0)],
+        Stroke::new(1.7, MUTED),
     );
 }
 
@@ -569,23 +661,13 @@ fn draw_generic_app_icon(painter: &egui::Painter, rect: egui::Rect) {
     painter.rect_filled(
         rect,
         egui::CornerRadius::same(7),
-        Color32::from_rgb(39, 42, 48),
+        Color32::from_rgb(43, 46, 52),
     );
-
-    let inner = rect.shrink(9.0);
     painter.rect_stroke(
-        inner,
-        egui::CornerRadius::same(2),
-        Stroke::new(1.2, MUTED),
-        egui::StrokeKind::Inside,
-    );
-
-    painter.line_segment(
-        [
-            inner.left_top() + Vec2::new(0.0, 5.0),
-            inner.right_top() + Vec2::new(0.0, 5.0),
-        ],
+        rect.shrink(8.0),
+        egui::CornerRadius::same(3),
         Stroke::new(1.0, MUTED),
+        egui::StrokeKind::Inside,
     );
 }
 
@@ -595,7 +677,7 @@ fn launcher_position() -> egui::Pos2 {
 
     egui::Pos2::new(
         ((screen_w - WIN_W) / 2.0).max(0.0),
-        (screen_h * WIN_TOP_RATIO).max(100.0),
+        (screen_h * WIN_TOP_RATIO).max(80.0),
     )
 }
 
@@ -605,6 +687,20 @@ fn start_discovery_worker(sender: Sender<Vec<DiscoveredApp>>) {
         .spawn(move || {
             let apps = discover_applications();
             let _ = sender.send(apps);
+        });
+}
+
+fn start_icon_worker(receiver: Receiver<IconRequest>, sender: Sender<IconResult>) {
+    let _ = thread::Builder::new()
+        .name("latch-icon-extraction".to_owned())
+        .spawn(move || {
+            while let Ok(request) = receiver.recv() {
+                let pixels = request.icon.extract_icon_at(IconSize::Large);
+                let _ = sender.send(IconResult {
+                    app_index: request.app_index,
+                    pixels,
+                });
+            }
         });
 }
 
@@ -623,6 +719,13 @@ fn discover_applications() -> Vec<DiscoveredApp> {
         };
 
         let entry = &weighted.entry;
+
+        // Desktop scanning also sees ZIPs, documents, and other files.
+        // Keep only resolved shortcuts / app aliases and runnable files.
+        if entry.link_path().is_none() && !entry.is_executable() {
+            continue;
+        }
+
         let name = entry.display_name().trim().to_owned();
         if name.is_empty() {
             continue;
@@ -633,24 +736,19 @@ fn discover_applications() -> Vec<DiscoveredApp> {
             continue;
         }
 
-        // A shortcut should be handed back to the Windows shell as a
-        // shortcut, not replaced by the resolved EXE path.
         let launch_path = entry
             .link_path()
             .unwrap_or_else(|| entry.path())
             .to_path_buf();
 
-        // Shell icon extraction is deliberately performed on this worker,
-        // never during the UI frame.
-        let icon_rgba = entry
-            .icon()
-            .ok()
-            .and_then(|icon| icon.extract_icon_at(IconSize::ExtraLarge));
+        // FileIcon creation stores source/target paths only. Actual shell
+        // icon extraction is deferred until a result is visible.
+        let icon = entry.icon().ok();
 
         apps.push(DiscoveredApp {
             name,
             launch_path,
-            icon_rgba,
+            icon,
         });
     }
 
@@ -713,11 +811,11 @@ fn start_hotkey_listener(ctx: egui::Context, sender: Sender<HotkeyEvent>) {
 
 fn shell_open(path: &Path) -> Result<(), isize> {
     let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
-    let target: Vec<u16> = path
+    let target = path
         .to_string_lossy()
         .encode_utf16()
         .chain(std::iter::once(0))
-        .collect();
+        .collect::<Vec<u16>>();
 
     unsafe {
         let result = windows_sys::Win32::UI::Shell::ShellExecuteW(
@@ -743,20 +841,21 @@ pub fn run() {
             .with_title(format!("LATCH {APP_VERSION}"))
             .with_inner_size([WIN_W, WIN_H_COMPACT])
             .with_min_inner_size([WIN_W, WIN_H_COMPACT])
-            .with_max_inner_size([WIN_W, WIN_H_EXPANDED])
+            .with_max_inner_size([WIN_W, WIN_H_MAX])
             .with_position(launcher_position())
             .with_decorations(false)
             .with_resizable(false)
             .with_transparent(true)
-            .with_always_on_top()
-            .with_taskbar(false),
+            .with_taskbar(true),
         ..Default::default()
     };
 
     if let Err(error) = eframe::run_native(
         &format!("LATCH {APP_VERSION}"),
         options,
-        Box::new(|_creation_context| Ok(Box::new(LatchApp::new(_creation_context.egui_ctx.clone())))),
+        Box::new(|creation_context| {
+            Ok(Box::new(LatchApp::new(creation_context.egui_ctx.clone())))
+        }),
     ) {
         eprintln!("LATCH could not start: {error}");
     }
