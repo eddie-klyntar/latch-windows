@@ -1,107 +1,53 @@
-//! Native Win32 implementation of LATCH 0.0.0.1.
+//! LATCH 0.0.0.2 — compact, custom-drawn Windows command launcher.
 //!
-//! The first release discovers Start Menu and Desktop entries, filters them
-//! as the user types, launches the selected item through the Windows Shell,
-//! and registers Ctrl+Alt+Space as a system-wide show/hide shortcut.
+//! The UI is rendered by egui/eframe. Windows-specific integration stays native:
+//! Start Menu/Desktop discovery, ShellExecute launching, and a registered global
+//! hotkey on a dedicated Win32 message thread.
 
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     env,
-    ffi::c_void,
-    fs,
     path::{Path, PathBuf},
     ptr::{null, null_mut},
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
 };
 
+use eframe::egui::{
+    self, Align2, Color32, FontId, Id, Key, RichText, Sense, Stroke, Vec2,
+};
 use windows_sys::Win32::{
-    Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM},
-    Graphics::Gdi::GetSysColorBrush,
-    System::LibraryLoader::GetModuleHandleW,
+    Foundation::{HWND, LPARAM, WPARAM},
     UI::{
-        Input::KeyboardAndMouse::{GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey},
+        Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
         Shell::ShellExecuteW,
-        WindowsAndMessaging::{
-            CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetDlgItem,
-            GetMessageW, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
-            GetWindowTextW, IsWindowVisible, LoadCursorW, MessageBoxW, PostMessageW,
-            PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-            SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage,
-            CREATESTRUCTW, WNDCLASSW, GWLP_USERDATA, GWLP_WNDPROC,
-        },
+        WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage},
     },
 };
 
-const APP_VERSION: &str = "0.0.0.1";
-const WINDOW_CLASS: &str = "LatchNativeWindow";
-const WINDOW_WIDTH: i32 = 700;
-const WINDOW_HEIGHT: i32 = 620;
+const APP_VERSION: &str = "0.0.0.2";
+const HOTKEY_ID: i32 = 0x4C41;
+const VK_SPACE: u32 = 0x20;
+const WM_HOTKEY: u32 = 0x0312;
+const MOD_ALT: u32 = 0x0001;
+const MOD_CONTROL: u32 = 0x0002;
+const MOD_SHIFT: u32 = 0x0004;
+const MOD_NOREPEAT: u32 = 0x4000;
 
-const HOTKEY_ID: i32 = 1;
-const HOTKEY_MODIFIERS: u32 = 0x0001 | 0x0002; // MOD_ALT | MOD_CONTROL
-const VK_SPACE_KEY: u32 = 0x20;
+const MAX_DISCOVERED_APPS: usize = 1600;
+const MAX_SCAN_DEPTH: usize = 9;
 
-const ID_SEARCH: i32 = 1001;
-const ID_RESULTS: i32 = 1002;
-const ID_LAUNCH: i32 = 1003;
-const ID_REFRESH: i32 = 1004;
-const ID_QUIT: i32 = 1005;
-const ID_STATUS: i32 = 1006;
-const ID_HINT: i32 = 1007;
-
-const WM_NCCREATE_MSG: u32 = 0x0081;
-const WM_CREATE_MSG: u32 = 0x0001;
-const WM_DESTROY_MSG: u32 = 0x0002;
-const WM_CLOSE_MSG: u32 = 0x0010;
-const WM_COMMAND_MSG: u32 = 0x0111;
-const WM_HOTKEY_MSG: u32 = 0x0312;
-const WM_KEYDOWN_MSG: u32 = 0x0100;
-const WM_SETFONT_MSG: u32 = 0x0030;
-
-const EN_CHANGE: u32 = 0x0300;
-const BN_CLICKED: u32 = 0;
-const LBN_SELCHANGE: u32 = 1;
-const LBN_DBLCLK: u32 = 2;
-
-const LB_ADDSTRING: u32 = 0x0180;
-const LB_RESETCONTENT: u32 = 0x0184;
-const LB_SETCURSEL: u32 = 0x0186;
-const LB_GETCURSEL: u32 = 0x0188;
-const EM_SETCUEBANNER: u32 = 0x1501;
-
-const VK_RETURN_KEY: usize = 0x0D;
-const VK_ESCAPE_KEY: usize = 0x1B;
-const VK_DOWN_KEY: usize = 0x28;
-const VK_CONTROL_KEY: i32 = 0x11;
-const VK_Q_KEY: usize = 0x51;
-
-const SW_HIDE_VALUE: i32 = 0;
-const SW_SHOW_VALUE: i32 = 5;
-const SW_RESTORE_VALUE: i32 = 9;
-const SW_SHOWNORMAL_VALUE: i32 = 1;
-
-const MAX_DISCOVERED_APPS: usize = 1200;
-const MAX_SCAN_DEPTH: usize = 8;
-
-const WS_OVERLAPPED_VALUE: u32 = 0x00000000;
-const WS_CAPTION_VALUE: u32 = 0x00C00000;
-const WS_SYSMENU_VALUE: u32 = 0x00080000;
-const WS_MINIMIZEBOX_VALUE: u32 = 0x00020000;
-const WS_CHILD_VALUE: u32 = 0x40000000;
-const WS_VISIBLE_VALUE: u32 = 0x10000000;
-const WS_TABSTOP_VALUE: u32 = 0x00010000;
-const WS_BORDER_VALUE: u32 = 0x00800000;
-const WS_VSCROLL_VALUE: u32 = 0x00200000;
-const WS_EX_APPWINDOW_VALUE: u32 = 0x00040000;
-const WS_EX_CLIENTEDGE_VALUE: u32 = 0x00000200;
-const ES_AUTOHSCROLL_VALUE: u32 = 0x0080;
-const LBS_NOTIFY_VALUE: u32 = 0x0001;
-const LBS_HASSTRINGS_VALUE: u32 = 0x0040;
-const LBS_NOINTEGRALHEIGHT_VALUE: u32 = 0x0100;
-const BS_DEFPUSHBUTTON_VALUE: u32 = 0x0001;
-const CS_VREDRAW_VALUE: u32 = 0x0001;
-const CS_HREDRAW_VALUE: u32 = 0x0002;
-
-type NativeWindowProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
+const BG: Color32 = Color32::from_rgb(18, 20, 25);
+const SURFACE: Color32 = Color32::from_rgb(27, 30, 37);
+const SURFACE_RAISED: Color32 = Color32::from_rgb(35, 39, 48);
+const SURFACE_SELECTED: Color32 = Color32::from_rgb(43, 54, 72);
+const BORDER: Color32 = Color32::from_rgb(48, 53, 64);
+const TEXT: Color32 = Color32::from_rgb(239, 241, 245);
+const MUTED: Color32 = Color32::from_rgb(145, 153, 166);
+const ACCENT: Color32 = Color32::from_rgb(104, 169, 255);
+const ACCENT_DARK: Color32 = Color32::from_rgb(35, 67, 108);
+const SUCCESS: Color32 = Color32::from_rgb(125, 205, 155);
+const WARNING: Color32 = Color32::from_rgb(232, 184, 105);
 
 #[derive(Clone)]
 struct AppEntry {
@@ -109,629 +55,652 @@ struct AppEntry {
     path: PathBuf,
 }
 
-struct AppState {
-    instance: HINSTANCE,
-    edit: HWND,
-    list: HWND,
-    status: HWND,
-    apps: Vec<AppEntry>,
-    filtered: Vec<usize>,
-    hotkey_registered: bool,
+enum HotkeyEvent {
+    Registered(String),
+    Unavailable(String),
+    Pressed,
 }
 
-impl AppState {
-    fn new(instance: HINSTANCE) -> Self {
-        Self {
-            instance,
-            edit: null_mut(),
-            list: null_mut(),
-            status: null_mut(),
-            apps: discover_applications(),
+struct LatchApp {
+    query: String,
+    apps: Vec<AppEntry>,
+    selected: usize,
+    status: String,
+    hotkey_label: String,
+    hotkey_receiver: Receiver<HotkeyEvent>,
+    focus_search: bool,
+    last_query: String,
+    filtered: Vec<usize>,
+}
+
+impl LatchApp {
+    fn new(ctx: egui::Context) -> Self {
+        let apps = discover_applications();
+        let (sender, receiver) = mpsc::channel();
+        start_hotkey_listener(ctx, sender);
+
+        let mut app = Self {
+            query: String::new(),
+            apps,
+            selected: 0,
+            status: String::new(),
+            hotkey_label: "Registering shortcut…".to_owned(),
+            hotkey_receiver: receiver,
+            focus_search: true,
+            last_query: String::new(),
             filtered: Vec::new(),
-            hotkey_registered: false,
+        };
+        app.update_filter();
+        app.set_loaded_status();
+        app
+    }
+
+    fn set_loaded_status(&mut self) {
+        self.status = format!("{} applications ready", self.apps.len());
+    }
+
+    fn update_filter(&mut self) {
+        let normalized = self.query.trim().to_lowercase();
+        let terms: Vec<&str> = normalized.split_whitespace().collect();
+
+        let mut matches: Vec<(u8, usize)> = self
+            .apps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, app)| {
+                let name = app.name.to_lowercase();
+                if !terms.iter().all(|term| name.contains(term)) {
+                    return None;
+                }
+
+                let score = if normalized.is_empty() || name == normalized {
+                    0
+                } else if name.starts_with(&normalized) {
+                    1
+                } else if name.contains(&normalized) {
+                    2
+                } else {
+                    3
+                };
+
+                Some((score, index))
+            })
+            .collect();
+
+        matches.sort_by(|(score_a, index_a), (score_b, index_b)| {
+            score_a.cmp(score_b).then_with(|| {
+                self.apps[*index_a]
+                    .name
+                    .to_lowercase()
+                    .cmp(&self.apps[*index_b].name.to_lowercase())
+            })
+        });
+
+        self.filtered = matches
+            .into_iter()
+            .map(|(_, index)| index)
+            .collect();
+
+        if self.filtered.is_empty() {
+            self.selected = 0;
+        } else {
+            self.selected = self.selected.min(self.filtered.len() - 1);
         }
+
+        self.last_query.clone_from(&self.query);
+    }
+
+    fn refresh(&mut self) {
+        self.apps = discover_applications();
+        self.update_filter();
+        self.status = format!("Refreshed · {} unique applications found", self.apps.len());
+    }
+
+    fn launch_selected(&mut self, ctx: &egui::Context) {
+        let Some(&app_index) = self.filtered.get(self.selected) else {
+            self.status = "No matching application to launch".to_owned();
+            return;
+        };
+
+        let app = &self.apps[app_index];
+        match shell_open(&app.path) {
+            Ok(()) => {
+                self.status = format!("Launched {}", app.name);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+            Err(code) => {
+                self.status = format!("Windows could not launch {} (ShellExecute: {})", app.name, code);
+            }
+        }
+    }
+
+    fn process_hotkey_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.hotkey_receiver.try_recv() {
+            match event {
+                HotkeyEvent::Registered(label) => {
+                    self.hotkey_label = label.clone();
+                    self.status = format!("Global shortcut active: {label}");
+                }
+                HotkeyEvent::Unavailable(reason) => {
+                    self.hotkey_label = "Shortcut unavailable".to_owned();
+                    self.status = reason;
+                }
+                HotkeyEvent::Pressed => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.focus_search = true;
+                }
+            }
+        }
+    }
+
+    fn apply_theme(ctx: &egui::Context) {
+        let mut style = (*ctx.style()).clone();
+        let visuals = &mut style.visuals;
+
+        *visuals = egui::Visuals::dark();
+        visuals.panel_fill = BG;
+        visuals.window_fill = SURFACE;
+        visuals.extreme_bg_color = Color32::from_rgb(13, 15, 19);
+        visuals.faint_bg_color = SURFACE;
+        visuals.override_text_color = Some(TEXT);
+        visuals.selection.bg_fill = ACCENT_DARK;
+        visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+
+        visuals.widgets.noninteractive.bg_fill = BG;
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
+        visuals.widgets.inactive.bg_fill = SURFACE;
+        visuals.widgets.inactive.weak_bg_fill = SURFACE;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.widgets.hovered.bg_fill = SURFACE_RAISED;
+        visuals.widgets.hovered.weak_bg_fill = SURFACE_RAISED;
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
+        visuals.widgets.active.bg_fill = ACCENT_DARK;
+        visuals.widgets.active.weak_bg_fill = ACCENT_DARK;
+        visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+
+        style.spacing.item_spacing = Vec2::new(10.0, 8.0);
+        style.spacing.button_padding = Vec2::new(13.0, 8.0);
+        ctx.set_style(style);
     }
 }
 
-fn wide(value: &str) -> Vec<u16> {
-    value.encode_utf16().chain(std::iter::once(0)).collect()
+impl eframe::App for LatchApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.process_hotkey_events(ctx);
+
+        let (enter, down, up, escape, ctrl_q) = ctx.input(|input| {
+            (
+                input.key_pressed(Key::Enter),
+                input.key_pressed(Key::ArrowDown),
+                input.key_pressed(Key::ArrowUp),
+                input.key_pressed(Key::Escape),
+                input.modifiers.ctrl && input.key_pressed(Key::Q),
+            )
+        });
+
+        if ctrl_q {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+
+        if escape {
+            if !self.query.is_empty() {
+                self.query.clear();
+                self.update_filter();
+                self.focus_search = true;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            }
+        }
+
+        if down && !self.filtered.is_empty() {
+            self.selected = (self.selected + 1).min(self.filtered.len() - 1);
+        }
+        if up && !self.filtered.is_empty() {
+            self.selected = self.selected.saturating_sub(1);
+        }
+        if enter {
+            self.launch_selected(ctx);
+        }
+
+        if self.query != self.last_query {
+            self.update_filter();
+        }
+
+        Self::apply_theme(ctx);
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::same(22)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("◈")
+                            .size(29.0)
+                            .color(ACCENT)
+                            .strong(),
+                    );
+
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("LATCH").size(22.0).strong().color(TEXT));
+                        ui.label(
+                            RichText::new("COMMAND EVERYTHING")
+                                .size(9.5)
+                                .strong()
+                                .color(MUTED),
+                        );
+                    });
+
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(APP_VERSION)
+                                    .size(11.0)
+                                    .color(MUTED),
+                            );
+                            ui.label(
+                                RichText::new("WINDOWS")
+                                    .size(9.0)
+                                    .strong()
+                                    .color(ACCENT),
+                            );
+                        },
+                    );
+                });
+
+                ui.add_space(22.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("SEARCH")
+                            .size(10.0)
+                            .strong()
+                            .color(MUTED),
+                    );
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(format!("{} RESULTS", self.filtered.len()))
+                                    .size(10.0)
+                                    .strong()
+                                    .color(MUTED),
+                            );
+                        },
+                    );
+                });
+
+                ui.add_space(7.0);
+
+                let search_id = Id::new("latch-search-input");
+                let search = egui::TextEdit::singleline(&mut self.query)
+                    .id(search_id)
+                    .hint_text("Search applications…")
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Body)
+                    .margin(Vec2::new(13.0, 12.0));
+
+                let search_response = ui.add_sized(
+                    Vec2::new(ui.available_width(), 48.0),
+                    search,
+                );
+
+                if self.focus_search {
+                    search_response.request_focus();
+                    self.focus_search = false;
+                }
+
+                ui.add_space(14.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(if self.query.trim().is_empty() {
+                            "APPLICATIONS"
+                        } else {
+                            "MATCHING APPLICATIONS"
+                        })
+                        .size(10.0)
+                        .strong()
+                        .color(MUTED),
+                    );
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new("START MENU  ·  DESKTOP")
+                                    .size(9.0)
+                                    .color(MUTED),
+                            );
+                        },
+                    );
+                });
+
+                ui.add_space(7.0);
+
+                let list_height = (ui.available_height() - 105.0).max(130.0);
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(egui::Margin::same(7))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("latch-app-results")
+                            .auto_shrink([false, false])
+                            .max_height(list_height)
+                            .show(ui, |ui| {
+                                if self.filtered.is_empty() {
+                                    ui.add_space(28.0);
+                                    ui.vertical_centered(|ui| {
+                                        ui.label(
+                                            RichText::new("No applications found")
+                                                .size(15.0)
+                                                .strong()
+                                                .color(TEXT),
+                                        );
+                                        ui.label(
+                                            RichText::new("Try another search term or refresh the app index.")
+                                                .size(11.0)
+                                                .color(MUTED),
+                                        );
+                                    });
+                                    ui.add_space(28.0);
+                                } else {
+                                    for (position, &app_index) in self.filtered.iter().enumerate() {
+                                        let app = &self.apps[app_index];
+                                        let selected = self.selected == position;
+                                        let width = ui.available_width();
+                                        let (rect, response) = ui.allocate_exact_size(
+                                            Vec2::new(width, 55.0),
+                                            Sense::click(),
+                                        );
+
+                                        let fill = if selected {
+                                            SURFACE_SELECTED
+                                        } else if response.hovered() {
+                                            SURFACE_RAISED
+                                        } else {
+                                            SURFACE
+                                        };
+
+                                        ui.painter().rect_filled(
+                                            rect,
+                                            egui::CornerRadius::same(8),
+                                            fill,
+                                        );
+
+                                        let icon_rect = egui::Rect::from_min_size(
+                                            rect.min + Vec2::new(10.0, 9.0),
+                                            Vec2::new(36.0, 36.0),
+                                        );
+                                        ui.painter().rect_filled(
+                                            icon_rect,
+                                            egui::CornerRadius::same(7),
+                                            if selected { ACCENT_DARK } else { SURFACE_RAISED },
+                                        );
+
+                                        let glyph = app
+                                            .name
+                                            .chars()
+                                            .next()
+                                            .unwrap_or('•')
+                                            .to_uppercase()
+                                            .to_string();
+
+                                        ui.painter().text(
+                                            icon_rect.center(),
+                                            Align2::CENTER_CENTER,
+                                            glyph,
+                                            FontId::proportional(16.0),
+                                            if selected { Color32::WHITE } else { ACCENT },
+                                        );
+
+                                        let name_position = rect.min + Vec2::new(58.0, 18.0);
+                                        let path_position = rect.min + Vec2::new(58.0, 38.0);
+                                        ui.painter().text(
+                                            name_position,
+                                            Align2::LEFT_CENTER,
+                                            &app.name,
+                                            FontId::proportional(13.5),
+                                            if selected { Color32::WHITE } else { TEXT },
+                                        );
+                                        ui.painter().text(
+                                            path_position,
+                                            Align2::LEFT_CENTER,
+                                            compact_path(&app.path),
+                                            FontId::proportional(10.0),
+                                            MUTED,
+                                        );
+
+                                        if selected {
+                                            ui.painter().rect_stroke(
+                                                rect,
+                                                egui::CornerRadius::same(8),
+                                                Stroke::new(1.0, ACCENT_DARK),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                        }
+
+                                        if response.clicked() {
+                                            self.selected = position;
+                                            self.focus_search = false;
+                                        }
+
+                                        if response.double_clicked() {
+                                            self.selected = position;
+                                            self.launch_selected(ctx);
+                                        }
+
+                                        ui.add_space(4.0);
+                                    }
+                                }
+                            });
+                    });
+
+                ui.add_space(12.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(&self.status)
+                            .size(10.5)
+                            .color(if self.hotkey_label == "Shortcut unavailable" {
+                                WARNING
+                            } else {
+                                MUTED
+                            }),
+                    );
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_sized(
+                                    Vec2::new(94.0, 34.0),
+                                    egui::Button::new("Quit")
+                                        .fill(SURFACE)
+                                        .stroke(Stroke::new(1.0, BORDER)),
+                                )
+                                .clicked()
+                            {
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+
+                            if ui
+                                .add_sized(
+                                    Vec2::new(116.0, 34.0),
+                                    egui::Button::new("Refresh")
+                                        .fill(SURFACE)
+                                        .stroke(Stroke::new(1.0, BORDER)),
+                                )
+                                .clicked()
+                            {
+                                self.refresh();
+                            }
+
+                            if ui
+                                .add_sized(
+                                    Vec2::new(112.0, 34.0),
+                                    egui::Button::new(
+                                        RichText::new("Launch").strong().color(Color32::from_rgb(12, 18, 27)),
+                                    )
+                                    .fill(ACCENT),
+                                )
+                                .clicked()
+                            {
+                                self.launch_selected(ctx);
+                            }
+                        },
+                    );
+                });
+
+                ui.add_space(10.0);
+
+                egui::Frame::new()
+                    .fill(SURFACE)
+                    .inner_margin(egui::Margin::symmetric(11, 8))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            hint(ui, "↑ ↓", "Navigate");
+                            hint(ui, "ENTER", "Launch");
+                            hint(ui, "ESC", "Clear / Hide");
+                            hint(ui, "CTRL Q", "Quit");
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.label(
+                                        RichText::new(&self.hotkey_label)
+                                            .size(9.5)
+                                            .color(if self.hotkey_label == "Shortcut unavailable" {
+                                                WARNING
+                                            } else {
+                                                SUCCESS
+                                            }),
+                                    );
+                                },
+                            );
+                        });
+                    });
+            });
+
+        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+    }
+}
+
+fn hint(ui: &mut egui::Ui, key: &str, description: &str) {
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(key)
+                .size(9.0)
+                .strong()
+                .color(ACCENT),
+        );
+        ui.label(
+            RichText::new(description)
+                .size(9.0)
+                .color(MUTED),
+        );
+    });
 }
 
 pub fn run() {
-    unsafe {
-        let instance = GetModuleHandleW(null());
-        let class_name = wide(WINDOW_CLASS);
-        let window_title = wide(&format!("LATCH {APP_VERSION}"));
-
-        let window_class = WNDCLASSW {
-            style: CS_HREDRAW_VALUE | CS_VREDRAW_VALUE,
-            lpfnWndProc: Some(window_proc),
-            cbClsExtra: 0,
-            cbWndExtra: 0,
-            hInstance: instance,
-            hIcon: null_mut(),
-            hCursor: LoadCursorW(null_mut(), 32512usize as *const u16),
-            hbrBackground: GetSysColorBrush(5),
-            lpszMenuName: null(),
-            lpszClassName: class_name.as_ptr(),
-        };
-
-        if RegisterClassW(&window_class) == 0 {
-            show_error("LATCH could not register its native window class.");
-            return;
-        }
-
-        let state_ptr = Box::into_raw(Box::new(AppState::new(instance)));
-        let x = (GetSystemMetrics(0) - WINDOW_WIDTH) / 2;
-        let y = (GetSystemMetrics(1) - WINDOW_HEIGHT) / 2;
-
-        let hwnd = CreateWindowExW(
-            WS_EX_APPWINDOW_VALUE,
-            class_name.as_ptr(),
-            window_title.as_ptr(),
-            WS_OVERLAPPED_VALUE
-                | WS_CAPTION_VALUE
-                | WS_SYSMENU_VALUE
-                | WS_MINIMIZEBOX_VALUE,
-            x,
-            y,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
-            null_mut(),
-            null_mut(),
-            instance,
-            state_ptr.cast::<c_void>(),
-        );
-
-        if hwnd.is_null() {
-            drop(Box::from_raw(state_ptr));
-            show_error("LATCH could not create its application window.");
-            return;
-        }
-
-        let state = &mut *state_ptr;
-        state.hotkey_registered =
-            RegisterHotKey(hwnd, HOTKEY_ID, HOTKEY_MODIFIERS, VK_SPACE_KEY) != 0;
-
-        refresh_results(state);
-        if !state.hotkey_registered {
-            set_status(
-                state,
-                "Applications loaded. Ctrl+Alt+Space could not be registered (it may already be in use).",
-            );
-        }
-
-        ShowWindow(hwnd, SW_SHOW_VALUE);
-        SetForegroundWindow(hwnd);
-        SetFocus(state.edit);
-
-        let mut message = std::mem::zeroed();
-        loop {
-            let result = GetMessageW(&mut message, null_mut(), 0, 0);
-            if result <= 0 {
-                break;
-            }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
-        }
-
-        drop(Box::from_raw(state_ptr));
-    }
-}
-
-unsafe fn show_error(message: &str) {
-    let text = wide(message);
-    let title = wide("LATCH");
-    MessageBoxW(null_mut(), text.as_ptr(), title.as_ptr(), 0x00000010);
-}
-
-unsafe fn create_child(
-    parent: HWND,
-    instance: HINSTANCE,
-    class: &str,
-    text: &str,
-    style: u32,
-    ex_style: u32,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    id: i32,
-) -> HWND {
-    let class_name = wide(class);
-    let window_text = wide(text);
-    let control = CreateWindowExW(
-        ex_style,
-        class_name.as_ptr(),
-        window_text.as_ptr(),
-        WS_CHILD_VALUE | WS_VISIBLE_VALUE | style,
-        x,
-        y,
-        width,
-        height,
-        parent,
-        id as usize as *mut c_void,
-        instance,
-        null(),
-    );
-
-    if !control.is_null() {
-        // Use the standard Windows GUI font for consistent native controls.
-        let gui_font = windows_sys::Win32::Graphics::Gdi::GetStockObject(17);
-        SendMessageW(control, WM_SETFONT_MSG, gui_font as usize, 1);
-    }
-
-    control
-}
-
-unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
-    create_child(
-        hwnd, state.instance, "STATIC", "LATCH", 0, 0, 24, 18, 620, 42, 0,
-    );
-    create_child(
-        hwnd,
-        state.instance,
-        "STATIC",
-        &format!("Version {APP_VERSION}  |  A fast, keyboard-first Windows launcher"),
-        0,
-        0,
-        25,
-        58,
-        640,
-        22,
-        0,
-    );
-    create_child(
-        hwnd,
-        state.instance,
-        "STATIC",
-        "SEARCH APPLICATIONS",
-        0,
-        0,
-        24,
-        96,
-        640,
-        20,
-        0,
-    );
-
-    state.edit = create_child(
-        hwnd,
-        state.instance,
-        "EDIT",
-        "",
-        WS_TABSTOP_VALUE | WS_BORDER_VALUE | ES_AUTOHSCROLL_VALUE,
-        WS_EX_CLIENTEDGE_VALUE,
-        24,
-        121,
-        652,
-        34,
-        ID_SEARCH,
-    );
-
-    state.list = create_child(
-        hwnd,
-        state.instance,
-        "LISTBOX",
-        "",
-        WS_TABSTOP_VALUE
-            | WS_BORDER_VALUE
-            | WS_VSCROLL_VALUE
-            | LBS_NOTIFY_VALUE
-            | LBS_HASSTRINGS_VALUE
-            | LBS_NOINTEGRALHEIGHT_VALUE,
-        WS_EX_CLIENTEDGE_VALUE,
-        24,
-        170,
-        652,
-        316,
-        ID_RESULTS,
-    );
-
-    state.status = create_child(
-        hwnd,
-        state.instance,
-        "STATIC",
-        "Discovering applications...",
-        0,
-        0,
-        24,
-        494,
-        652,
-        20,
-        ID_STATUS,
-    );
-
-    create_child(
-        hwnd,
-        state.instance,
-        "STATIC",
-        "Ctrl+Alt+Space: show/hide    Enter: launch    Down: browse    Esc: hide    Ctrl+Q: quit",
-        0,
-        0,
-        24,
-        518,
-        652,
-        20,
-        ID_HINT,
-    );
-
-    create_child(
-        hwnd,
-        state.instance,
-        "BUTTON",
-        "Launch",
-        WS_TABSTOP_VALUE | BS_DEFPUSHBUTTON_VALUE,
-        0,
-        24,
-        550,
-        150,
-        36,
-        ID_LAUNCH,
-    );
-
-    create_child(
-        hwnd,
-        state.instance,
-        "BUTTON",
-        "Refresh apps",
-        WS_TABSTOP_VALUE,
-        0,
-        184,
-        550,
-        120,
-        36,
-        ID_REFRESH,
-    );
-
-    create_child(
-        hwnd,
-        state.instance,
-        "BUTTON",
-        "Quit",
-        WS_TABSTOP_VALUE,
-        0,
-        566,
-        550,
-        110,
-        36,
-        ID_QUIT,
-    );
-
-    let cue = wide("Type an application name...");
-    SendMessageW(state.edit, EM_SETCUEBANNER, 0, cue.as_ptr() as LPARAM);
-
-    subclass_control(state.edit, edit_window_proc);
-    subclass_control(state.list, list_window_proc);
-}
-
-unsafe fn subclass_control(hwnd: HWND, replacement: NativeWindowProc) {
-    let original = GetWindowLongPtrW(hwnd, GWLP_WNDPROC);
-    if original != 0 {
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, original);
-        SetWindowLongPtrW(hwnd, GWLP_WNDPROC, replacement as isize);
-    }
-}
-
-unsafe extern "system" fn edit_window_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN_MSG {
-        let parent = GetParent(hwnd);
-        match wparam {
-            VK_RETURN_KEY => {
-                PostMessageW(
-                    parent,
-                    WM_COMMAND_MSG,
-                    command_word(ID_LAUNCH, BN_CLICKED),
-                    0,
-                );
-                return 0;
-            }
-            VK_DOWN_KEY => {
-                SetFocus(GetDlgItem(parent, ID_RESULTS));
-                return 0;
-            }
-            VK_ESCAPE_KEY => {
-                ShowWindow(parent, SW_HIDE_VALUE);
-                return 0;
-            }
-            VK_Q_KEY if control_is_down() => {
-                PostMessageW(
-                    parent,
-                    WM_COMMAND_MSG,
-                    command_word(ID_QUIT, BN_CLICKED),
-                    0,
-                );
-                return 0;
-            }
-            _ => {}
-        }
-    }
-
-    call_original_control_proc(hwnd, message, wparam, lparam)
-}
-
-unsafe extern "system" fn list_window_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_KEYDOWN_MSG {
-        let parent = GetParent(hwnd);
-        match wparam {
-            VK_RETURN_KEY => {
-                PostMessageW(
-                    parent,
-                    WM_COMMAND_MSG,
-                    command_word(ID_LAUNCH, BN_CLICKED),
-                    0,
-                );
-                return 0;
-            }
-            VK_ESCAPE_KEY => {
-                ShowWindow(parent, SW_HIDE_VALUE);
-                return 0;
-            }
-            VK_Q_KEY if control_is_down() => {
-                PostMessageW(
-                    parent,
-                    WM_COMMAND_MSG,
-                    command_word(ID_QUIT, BN_CLICKED),
-                    0,
-                );
-                return 0;
-            }
-            _ => {}
-        }
-    }
-
-    call_original_control_proc(hwnd, message, wparam, lparam)
-}
-
-unsafe fn call_original_control_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    let original = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if original != 0 {
-        let procedure: NativeWindowProc = std::mem::transmute(original);
-        CallWindowProcW(Some(procedure), hwnd, message, wparam, lparam)
-    } else {
-        DefWindowProcW(hwnd, message, wparam, lparam)
-    }
-}
-
-unsafe fn control_is_down() -> bool {
-    (GetKeyState(VK_CONTROL_KEY) as u16 & 0x8000) != 0
-}
-
-fn command_word(id: i32, notification: u32) -> WPARAM {
-    ((notification as usize) << 16) | id as usize
-}
-
-unsafe extern "system" fn window_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == WM_NCCREATE_MSG {
-        let create = &*(lparam as *const CREATESTRUCTW);
-        SetWindowLongPtrW(
-            hwnd,
-            GWLP_USERDATA,
-            create.lpCreateParams as isize,
-        );
-    }
-
-    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
-    if state_ptr.is_null() {
-        return DefWindowProcW(hwnd, message, wparam, lparam);
-    }
-    let state = &mut *state_ptr;
-
-    match message {
-        WM_CREATE_MSG => {
-            create_controls(hwnd, state);
-            refresh_results(state);
-            0
-        }
-        WM_COMMAND_MSG => {
-            let control_id = (wparam & 0xFFFF) as i32;
-            let notification = ((wparam >> 16) & 0xFFFF) as u32;
-
-            match (control_id, notification) {
-                (ID_SEARCH, EN_CHANGE) => refresh_results(state),
-                (ID_RESULTS, LBN_DBLCLK) | (ID_LAUNCH, BN_CLICKED) => {
-                    launch_selected(hwnd, state);
-                }
-                (ID_RESULTS, LBN_SELCHANGE) => update_selected_status(state),
-                (ID_REFRESH, BN_CLICKED) => {
-                    state.apps = discover_applications();
-                    refresh_results(state);
-                }
-                (ID_QUIT, BN_CLICKED) => {
-                    windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd);
-                }
-                _ => {}
-            }
-            0
-        }
-        WM_HOTKEY_MSG if wparam == HOTKEY_ID as usize => {
-            if IsWindowVisible(hwnd) != 0 {
-                ShowWindow(hwnd, SW_HIDE_VALUE);
-            } else {
-                ShowWindow(hwnd, SW_RESTORE_VALUE);
-                SetForegroundWindow(hwnd);
-                SetFocus(state.edit);
-            }
-            0
-        }
-        WM_CLOSE_MSG => {
-            // Closing the window hides LATCH so its global hotkey remains active.
-            ShowWindow(hwnd, SW_HIDE_VALUE);
-            0
-        }
-        WM_DESTROY_MSG => {
-            if state.hotkey_registered {
-                UnregisterHotKey(hwnd, HOTKEY_ID);
-            }
-            PostQuitMessage(0);
-            0
-        }
-        _ => DefWindowProcW(hwnd, message, wparam, lparam),
-    }
-}
-
-unsafe fn refresh_results(state: &mut AppState) {
-    if state.edit.is_null() || state.list.is_null() {
-        return;
-    }
-
-    let length = GetWindowTextLengthW(state.edit).max(0) as usize;
-    let mut buffer = vec![0u16; length + 1];
-    let copied = GetWindowTextW(state.edit, buffer.as_mut_ptr(), buffer.len() as i32).max(0)
-        as usize;
-    let query = String::from_utf16_lossy(&buffer[..copied]);
-    let normalized = query.to_lowercase();
-    let terms: Vec<&str> = normalized.split_whitespace().collect();
-
-    let mut matches: Vec<(u8, usize)> = state
-        .apps
-        .iter()
-        .enumerate()
-        .filter_map(|(index, app)| {
-            let name = app.name.to_lowercase();
-            if !terms.iter().all(|term| name.contains(term)) {
-                return None;
-            }
-
-            let score = if normalized.is_empty() || name == normalized {
-                0
-            } else if name.starts_with(&normalized) {
-                1
-            } else if name.contains(&normalized) {
-                2
-            } else {
-                3
-            };
-            Some((score, index))
-        })
-        .collect();
-
-    matches.sort_by(|(score_a, index_a), (score_b, index_b)| {
-        score_a.cmp(score_b).then_with(|| {
-            state.apps[*index_a]
-                .name
-                .to_lowercase()
-                .cmp(&state.apps[*index_b].name.to_lowercase())
-        })
-    });
-
-    state.filtered = matches.into_iter().map(|(_, index)| index).collect();
-
-    SendMessageW(state.list, LB_RESETCONTENT, 0, 0);
-    for &app_index in &state.filtered {
-        let label = wide(&state.apps[app_index].name);
-        SendMessageW(state.list, LB_ADDSTRING, 0, label.as_ptr() as LPARAM);
-    }
-
-    if !state.filtered.is_empty() {
-        SendMessageW(state.list, LB_SETCURSEL, 0, 0);
-    }
-
-    if state.filtered.is_empty() {
-        set_status(state, "No matching applications. Try a different search.");
-    } else {
-        let message = format!(
-            "Showing {} of {} discovered applications.",
-            state.filtered.len(),
-            state.apps.len()
-        );
-        set_status(state, &message);
-    }
-}
-
-unsafe fn update_selected_status(state: &AppState) {
-    let selection = SendMessageW(state.list, LB_GETCURSEL, 0, 0);
-    if selection < 0 {
-        return;
-    }
-
-    if let Some(&app_index) = state.filtered.get(selection as usize) {
-        let message = format!("Selected: {}", state.apps[app_index].name);
-        set_status(state, &message);
-    }
-}
-
-unsafe fn set_status(state: &AppState, message: &str) {
-    if !state.status.is_null() {
-        let text = wide(message);
-        SetWindowTextW(state.status, text.as_ptr());
-    }
-}
-
-unsafe fn launch_selected(hwnd: HWND, state: &AppState) {
-    let selection = SendMessageW(state.list, LB_GETCURSEL, 0, 0);
-    if selection < 0 {
-        set_status(state, "Select an application before launching.");
-        return;
-    }
-
-    let Some(&app_index) = state.filtered.get(selection as usize) else {
-        set_status(state, "No application is selected.");
-        return;
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(format!("LATCH {APP_VERSION}"))
+            .with_inner_size([760.0, 650.0])
+            .with_min_inner_size([620.0, 540.0]),
+        ..Default::default()
     };
 
-    let app = &state.apps[app_index];
-    let operation = wide("open");
-    let target = wide(&app.path.to_string_lossy());
-    let result = ShellExecuteW(
-        hwnd,
-        operation.as_ptr(),
-        target.as_ptr(),
-        null(),
-        null(),
-        SW_SHOWNORMAL_VALUE,
-    ) as isize;
-
-    if result <= 32 {
-        let message = format!("Windows could not launch {}.", app.name);
-        let body = wide(&message);
-        let title = wide("LATCH — launch failed");
-        MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), 0x00000010);
-        set_status(state, "Launch failed. Check that the shortcut or application still exists.");
-    } else {
-        ShowWindow(hwnd, SW_HIDE_VALUE);
+    if let Err(error) = eframe::run_native(
+        &format!("LATCH {APP_VERSION}"),
+        options,
+        Box::new(|creation_context| {
+            Ok(Box::new(LatchApp::new(creation_context.egui_ctx.clone())))
+        }),
+    ) {
+        eprintln!("LATCH could not start: {error}");
     }
+}
+
+fn start_hotkey_listener(ctx: egui::Context, sender: Sender<HotkeyEvent>) {
+    let _ = thread::Builder::new()
+        .name("latch-global-hotkey".to_owned())
+        .spawn(move || unsafe {
+            let candidates = [
+                (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, "Ctrl + Alt + Space"),
+                (MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, "Ctrl + Shift + Space"),
+                (MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, "Alt + Shift + Space"),
+            ];
+
+            let mut registered = None;
+            let mut last_error = 0u32;
+
+            for (modifiers, label) in candidates {
+                if RegisterHotKey(null_mut(), HOTKEY_ID, modifiers, VK_SPACE) != 0 {
+                    registered = Some(label);
+                    break;
+                }
+                last_error = windows_sys::Win32::Foundation::GetLastError();
+            }
+
+            if let Some(label) = registered {
+                let _ = sender.send(HotkeyEvent::Registered(label.to_owned()));
+            } else {
+                let _ = sender.send(HotkeyEvent::Unavailable(format!(
+                    "Could not register a global shortcut (Windows error {}). Use the window normally.",
+                    last_error
+                )));
+                ctx.request_repaint();
+                return;
+            }
+            ctx.request_repaint();
+
+            let mut message: MSG = std::mem::zeroed();
+            loop {
+                let result = GetMessageW(&mut message, null_mut(), 0, 0);
+                if result <= 0 {
+                    break;
+                }
+
+                if message.message == WM_HOTKEY && message.wParam == HOTKEY_ID as WPARAM {
+                    let _ = sender.send(HotkeyEvent::Pressed);
+                    ctx.request_repaint();
+                } else {
+                    TranslateMessage(&message);
+                    DispatchMessageW(&message);
+                }
+            }
+
+            UnregisterHotKey(null_mut(), HOTKEY_ID);
+        });
 }
 
 fn discover_applications() -> Vec<AppEntry> {
     let mut roots = Vec::new();
 
     if let Some(appdata) = env::var_os("APPDATA") {
-        let root = PathBuf::from(appdata)
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs");
-        roots.push(root);
+        roots.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
     }
 
     if let Some(program_data) = env::var_os("PROGRAMDATA") {
-        let root = PathBuf::from(program_data)
-            .join("Microsoft")
-            .join("Windows")
-            .join("Start Menu")
-            .join("Programs");
-        roots.push(root);
+        roots.push(
+            PathBuf::from(program_data)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        );
     }
 
     if let Some(profile) = env::var_os("USERPROFILE") {
@@ -742,16 +711,16 @@ fn discover_applications() -> Vec<AppEntry> {
         roots.push(PathBuf::from(public).join("Desktop"));
     }
 
-    let mut apps = Vec::new();
-    let mut seen_paths = HashSet::new();
+    let mut unique: HashMap<String, AppEntry> = HashMap::new();
 
     for root in roots {
-        walk_directory(&root, 0, &mut apps, &mut seen_paths);
-        if apps.len() >= MAX_DISCOVERED_APPS {
+        walk_directory(&root, 0, &mut unique);
+        if unique.len() >= MAX_DISCOVERED_APPS {
             break;
         }
     }
 
+    let mut apps: Vec<AppEntry> = unique.into_values().collect();
     apps.sort_by(|left, right| {
         left.name
             .to_lowercase()
@@ -763,32 +732,28 @@ fn discover_applications() -> Vec<AppEntry> {
 fn walk_directory(
     directory: &Path,
     depth: usize,
-    apps: &mut Vec<AppEntry>,
-    seen_paths: &mut HashSet<String>,
+    apps: &mut HashMap<String, AppEntry>,
 ) {
     if depth > MAX_SCAN_DEPTH || apps.len() >= MAX_DISCOVERED_APPS {
         return;
     }
 
-    let Ok(entries) = fs::read_dir(directory) else {
+    let Ok(entries) = std::fs::read_dir(directory) else {
         return;
     };
 
-    for entry in entries {
+    for entry in entries.flatten() {
         if apps.len() >= MAX_DISCOVERED_APPS {
             break;
         }
 
-        let Ok(entry) = entry else {
-            continue;
-        };
         let path = entry.path();
         let Ok(file_type) = entry.file_type() else {
             continue;
         };
 
         if file_type.is_dir() {
-            walk_directory(&path, depth + 1, apps, seen_paths);
+            walk_directory(&path, depth + 1, apps);
             continue;
         }
 
@@ -809,7 +774,8 @@ fn walk_directory(
         let Some(stem) = path.file_stem() else {
             continue;
         };
-        let name = stem.to_string_lossy().trim().to_string();
+
+        let name = stem.to_string_lossy().trim().to_owned();
         if name.is_empty() {
             continue;
         }
@@ -822,12 +788,48 @@ fn walk_directory(
             continue;
         }
 
-        let key = path.to_string_lossy().to_lowercase();
-        if !seen_paths.insert(key) {
-            continue;
-        }
-
-        apps.push(AppEntry { name, path });
+        // Dedupe by visible application name, not shortcut filename/path.
+        // User Start Menu entries are visited first and therefore take priority.
+        let key = lowered_name;
+        apps.entry(key).or_insert(AppEntry { name, path });
     }
 }
 
+fn compact_path(path: &Path) -> String {
+    let full = path.to_string_lossy();
+    let text = full.replace("\\", "/");
+    const LIMIT: usize = 86;
+
+    if text.chars().count() <= LIMIT {
+        text
+    } else {
+        let tail: String = text.chars().rev().take(LIMIT - 3).collect();
+        format!("…{}", tail.chars().rev().collect::<String>())
+    }
+}
+
+fn shell_open(path: &Path) -> Result<(), isize> {
+    let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let target: Vec<u16> = path
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+
+    unsafe {
+        let result = ShellExecuteW(
+            null_mut::<HWND>(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
+            1,
+        ) as isize;
+
+        if result > 32 {
+            Ok(())
+        } else {
+            Err(result)
+        }
+    }
+}

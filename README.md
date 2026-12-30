@@ -1,42 +1,45 @@
 # LATCH
 
-LATCH is a keyboard-first Windows application launcher built in Rust with native Win32 APIs.
+A keyboard-first Windows command launcher built in Rust with a custom egui interface and native Windows integration.
 
-**Application version:** 0.0.0.1
+**Application version:** 0.0.0.2
 
-## Included in 0.0.0.1
+## 0.0.0.2 — Interface redesign
 
-- Native Windows application window and controls.
-- System-wide Ctrl+Alt+Space shortcut to show or hide the launcher.
-- Application discovery from the current user's and all users' Start Menu folders.
-- Discovery of supported shortcuts and executables on the user and public desktops.
-- Live, multi-term application-name filtering.
-- Keyboard navigation: Enter to launch, Down Arrow to browse, Escape to hide.
-- Launching through the Windows Shell so .lnk and .url shortcuts are resolved by Windows.
-- Refresh button to rescan application locations.
-- Close-to-hide behavior; use Ctrl+Alt+Space to reopen or the Quit button / Ctrl+Q to exit.
+- Replaced stock Win32 EDIT, LISTBOX, BUTTON, and STATIC controls with a custom-drawn egui interface.
+- Added a compact dark interface with custom spacing, hierarchy, selected-result treatment, and keyboard hints.
+- Added application glyph tiles and secondary path labels.
+- Added live multi-term search with prefix and substring ranking.
+- Deduplicated the application catalogue by normalized display name.
+- Added a dedicated global-hotkey message thread.
+- Tries Ctrl+Alt+Space, Ctrl+Shift+Space, then Alt+Shift+Space and reports the registered shortcut or Windows error.
+- Retained Start Menu/Desktop discovery, Windows Shell launching, refresh, and keyboard navigation.
+
+## Keyboard controls
+
+- Global shortcut: the first available registered shortcut shown in the footer.
+- Up / Down: navigate results.
+- Enter: launch selected application.
+- Escape: clear the current query; Escape again hides the launcher.
+- Ctrl+Q: quit.
 
 ## Application discovery scope
 
-This first release indexes .lnk, .exe, and .url entries found in these locations:
+LATCH scans the following folders recursively:
 
 - %APPDATA%\Microsoft\Windows\Start Menu\Programs
 - %PROGRAMDATA%\Microsoft\Windows\Start Menu\Programs
 - %USERPROFILE%\Desktop
 - %PUBLIC%\Desktop
 
-The scan is recursive with a depth and result cap to keep startup predictable. This is not yet a complete inventory of every installed MSIX/UWP application.
+It indexes .lnk, .exe, and .url entries. Duplicate display names are collapsed, preferring the current user's Start Menu entry. This release does not yet enumerate the complete MSIX/UWP package inventory.
 
 ## Build
 
-The project is designed to compile on GitHub Actions. A local MSVC toolchain or Windows SDK is not required on the development laptop.
+The project is built on GitHub Actions using the x64 Windows MSVC target. A local MSVC installation or Windows SDK is not required on the development laptop.
 
-Every push to main builds a release executable for x64 Windows using the x86_64-pc-windows-msvc target. GitHub's Windows runner supplies the native build environment.
+Pushes to main and manual workflow dispatches create a Windows executable artifact named latch-windows-x64. Artifacts are retained for three days.
 
-## Download
+## Versioning
 
-Open the repository's **Actions** tab, select the latest **Build Windows EXE** run, and download the **latch-windows-x64** artifact. Artifacts are retained for three days.
-
-## Versioning note
-
-The user-facing application version is 0.0.0.1. Cargo package versions follow Semantic Versioning's three-component format, so Cargo.toml uses 0.0.1 while LATCH displays and documents 0.0.0.1.
+Cargo package versions use Semantic Versioning's three-component format, so Cargo.toml uses 0.0.2 while the user-facing application version is 0.0.0.2.
