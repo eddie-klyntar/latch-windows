@@ -5,10 +5,12 @@ mod windows_app;
 
 #[cfg(windows)]
 fn main() {
-    windows_app::run();
+    if let Err(error) = windows_app::run() {
+        eprintln!("LATCH could not start: {error}");
+    }
 }
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("LATCH 0.0.0.7 is a Windows application. Build it for x86_64-pc-windows-msvc.");
+    eprintln!("LATCH 0.0.0.8 is a Windows application. Build it for x86_64-pc-windows-msvc.");
 }

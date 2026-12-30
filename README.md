@@ -1,34 +1,29 @@
 # LATCH
 
-A lightweight, keyboard-first Windows command palette built in Rust.
+A lightweight Windows command palette built in Rust.
 
-**Application version:** 0.0.0.7
+**Application version:** 0.0.0.8
 
-## 0.0.0.7 — Typography and visual polish
+## 0.0.0.8 — Iced / TinySkia interface
 
-- Fixed GDI text painting: every text draw uses transparent background mode, eliminating the white rectangles behind the placeholder and close glyph.
-- Uses Segoe UI Variable with ClearType font quality.
-- Added a restrained opaque graphite palette, clearer text contrast, a quieter close affordance, and a focused/inactive search outline.
-- Requests native Windows 11 rounded window corners through DWM; no blur, mica, acrylic, or translucent backdrop.
-- Retains the low-memory Win32/GDI renderer with no egui, eframe, Glow, browser runtime, or GPU UI framework.
-- Keeps the 3 MB-class native rendering architecture as the performance target; actual working set must be measured on the user's machine.
-- Switching apps or taking screenshots does not minimize LATCH. Escape/global hotkey minimize it; launching an app minimizes intentionally.
+- Replaced hand-painted GDI typography and custom hit-testing with an actual widget/layout system.
+- Uses Iced 0.14 with the TinySkia software renderer and the crisp text feature.
+- WGPU is explicitly disabled; no GPU rendering backend is compiled.
+- Uses Segoe UI, balanced spacing, a single search surface, compact result rows and native shell icons.
+- Removed the oversized footer, app-count label, status banner and decorative UI.
+- Retains background Start Menu/Desktop/Windows Apps discovery, ranked multi-term search, icon extraction on demand and ShellExecute launching.
+- Retains the global hotkey fallback sequence: Ctrl+Alt+Space, Ctrl+Shift+Space, Alt+Shift+Space.
+- Uses a normal-level taskbar window; switching applications does not automatically minimize it.
+- Escape or the global shortcut minimizes/restores the palette. Enter launches the selected result. Ctrl+Q and Alt+F4 close the app.
 
-## Design references
+## Renderer
 
-The interaction is intentionally closer to PowerToys Run and other compact launchers than to a full IDE. Zed (Rust/GPUI) and Lapce (Rust/Floem + wgpu) are visual references for restrained typography, spacing, icons, and selection states, not renderer dependencies.
+Iced is configured with `default-features = false` and explicitly enables `tiny-skia`, `crisp`, `smol`, `image-without-codecs`, and `advanced`. The `wgpu` feature is not enabled.
 
-## Keyboard
-
-- Global shortcut: first available of Ctrl+Alt+Space, Ctrl+Shift+Space, Alt+Shift+Space.
-- Type: search applications.
-- Backspace: edit query.
-- Up/Down: navigate.
-- Enter: launch selected application.
-- Escape: minimize LATCH.
-- Ctrl+Q / close control / Alt+F4: exit.
+This is a software-rendered UI. It should provide better text and widget quality than the hand-drawn GDI prototype, but its real working-set size must be measured on Windows.
 
 ## Build
 
-GitHub Actions builds the x64 Windows executable using the Windows MSVC runner. A local MSVC installation or Windows SDK is not required.
-Artifacts are named `latch-windows-x64` and retained for three days.
+GitHub Actions builds the x64 Windows executable with the MSVC target. No local MSVC or Windows SDK installation is required.
+
+Artifacts are uploaded as `latch-windows-x64` and retained for three days.
