@@ -778,8 +778,8 @@ pub fn run() -> iced::Result {
 
     iced::application(Latch::new, Latch::update, Latch::view)
         .subscription(Latch::subscription)
-        .title(|_| format!("LATCH {APP_VERSION}"))
-        .theme(|_| Theme::Dark)
+        .title(|_: &Latch| format!("LATCH {APP_VERSION}"))
+        .theme(|_: &Latch| Theme::Dark)
         .default_font(UI_FONT)
         .antialiasing(true)
         .window(window_settings)
