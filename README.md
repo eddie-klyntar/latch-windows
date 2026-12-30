@@ -2,9 +2,9 @@
 
 A lightweight Windows command palette built in Rust.
 
-**Application version:** 0.0.0.10
+**Application version:** 0.0.0.11
 
-## 0.0.0.10 — Window-edge and idle-loop refinement
+## 0.0.0.11 — Window-edge and idle-loop refinement
 
 - Narrows the launcher to 680 logical pixels, closer to compact Windows command palettes.
 - Reduces search-field and result-row spacing.
@@ -15,11 +15,16 @@ A lightweight Windows command palette built in Rust.
 - Keeps the inset search surface rounded independently, avoiding the double-rounded grey wedges seen around the window corners.
 - Reduces the background message poll from 100ms to 160ms to lower idle wakeups while retaining responsive UI events.
 - Keeps the TinySkia software renderer; WGPU remains disabled.
+- Makes the search bar draggable: grab its icon area or unused surface space; text input and clear-button clicks keep working normally.
+- Uses the native Iced window-drag operation rather than a custom pointer-tracking loop.
+- Moves the default launch position to 25% of the monitor height, horizontally centred.
+- Saves the last stable window position to `%APPDATA%\\LATCH\\window-position.txt` after dragging settles; the setting is a few bytes and is only written after movement stops.
+- Restores the saved position on the next launch, clamping it to the current monitor so the launcher remains reachable.
 - Keeps the existing global hotkey, application discovery, search ranking and ShellExecute launching.
 
 ## Disk activity and storage
 
-LATCH 0.0.0.10 does not create a persistent application index, icon cache, log, or configuration file. Its current discovery worker reads Desktop, Start Menu and Windows application-alias entries; icon extraction reads the shell's icon resources for visible results. The Task Manager process **Disk** column reports current I/O throughput in MB/s, not bytes of permanent storage consumed. A brief spike while discovery runs is expected; it should fall after indexing and visible icon extraction finish.
+LATCH 0.0.0.11 does not create a persistent application index, icon cache, log, or configuration file. Its current discovery worker reads Desktop, Start Menu and Windows application-alias entries; icon extraction reads the shell's icon resources for visible results. The Task Manager process **Disk** column reports current I/O throughput in MB/s, not bytes of permanent storage consumed. A brief spike while discovery runs is expected; it should fall after indexing and visible icon extraction finish.
 
 The application catalogue is held in memory only for the lifetime of the process. No recursive scan of arbitrary user folders or entire drives is performed.
 

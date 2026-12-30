@@ -1,4 +1,4 @@
-//! LATCH 0.0.0.10 — a compact, software-rendered Windows command palette.
+//! LATCH 0.0.0.11 — a compact, software-rendered Windows command palette.
 //!
 //! Iced + TinySkia provides a real widget/layout/text system without enabling
 //! the WGPU renderer. Application discovery, shell icon extraction, launching
@@ -6,11 +6,12 @@
 
 use std::{
     collections::HashSet,
+    fs,
     path::PathBuf,
     ptr::null_mut,
     sync::mpsc::{self, Receiver, Sender},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use iced::{
@@ -33,7 +34,7 @@ use windows_sys::Win32::{
 use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.10";
+const APP_VERSION: &str = "0.0.0.11";
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
 const MOD_ALT: u32 = 0x0001;
@@ -97,8 +98,10 @@ enum Message {
     LaunchSelected,
     Launch(usize),
     Hotkey,
+    DragWindow,
     WindowId(Option<window::Id>),
     WindowFocused(window::Id, bool),
+    WindowMoved(window::Id, Point),
     Quit,
 }
 
@@ -116,6 +119,7 @@ struct Latch {
 
     window_focused: bool,
     window_id: Option<window::Id>,
+    pending_position: Option<(Point, Instant)>,
 }
 
 impl Latch {
@@ -137,6 +141,7 @@ impl Latch {
             hotkey_rx,
             window_focused: true,
             window_id: None,
+            pending_position: None,
         };
 
         let focus = Task::batch([
@@ -192,6 +197,10 @@ impl Latch {
             Message::LaunchSelected => self.launch_index(self.selected),
             Message::Launch(index) => self.launch_index(index),
             Message::Hotkey => self.toggle_palette(),
+            Message::DragWindow => match self.window_id {
+                Some(id) => window::drag(id),
+                None => Task::none(),
+            },
             Message::WindowId(id) => {
                 self.window_id = id;
                 Task::none()
@@ -202,11 +211,22 @@ impl Latch {
                 }
                 Task::none()
             }
-            Message::Quit => self.window_close_task(),
+            Message::WindowMoved(id, position) => {
+                if self.window_id == Some(id) {
+                    self.pending_position = Some((position, Instant::now()));
+                }
+                Task::none()
+            }
+            Message::Quit => {
+                self.persist_pending_position();
+                self.window_close_task()
+            },
         }
     }
 
     fn poll_background(&mut self) -> Task<Message> {
+        self.persist_position_if_settled();
+
         if self.hotkey_rx.try_recv().is_ok() {
             return self.toggle_palette();
         }
@@ -347,6 +367,24 @@ impl Latch {
         }
     }
 
+    fn persist_position_if_settled(&mut self) {
+        let settled = self
+            .pending_position
+            .as_ref()
+            .map(|(_, moved_at)| moved_at.elapsed() >= Duration::from_millis(650))
+            .unwrap_or(false);
+
+        if settled {
+            self.persist_pending_position();
+        }
+    }
+
+    fn persist_pending_position(&mut self) {
+        if let Some((position, _)) = self.pending_position.take() {
+            save_window_position(position);
+        }
+    }
+
     fn resize_task(&self) -> Task<Message> {
         match self.window_id {
             Some(id) => window::resize(id, Size::new(WINDOW_WIDTH, self.desired_height())),
@@ -393,6 +431,7 @@ impl Latch {
 
         let path = self.apps[app_index].launch_path.clone();
         if shell_open(&path) {
+            self.persist_pending_position();
             self.query.clear();
             self.filtered.clear();
             self.selected = 0;
@@ -405,6 +444,7 @@ impl Latch {
 
     fn toggle_palette(&mut self) -> Task<Message> {
         if self.window_focused {
+            self.persist_pending_position();
             self.window_focused = false;
             self.query.clear();
             self.filtered.clear();
@@ -475,10 +515,14 @@ impl Latch {
         .spacing(10)
         .align_y(alignment::Vertical::Center);
 
-        let search_surface = container(search_row)
-            .width(Length::Fill)
-            .padding([9, 14])
-            .style(|_| container_style(SURFACE, BORDER, 13.0));
+        let search_surface = widget::mouse_area(
+            container(search_row)
+                .width(Length::Fill)
+                .padding([9, 14])
+                .style(|_| container_style(SURFACE, BORDER, 13.0)),
+        )
+        .on_press(Message::DragWindow)
+        .interaction(iced::mouse::Interaction::Grab);
 
         let mut content = column![search_surface]
             .width(Length::Fill)
@@ -617,6 +661,9 @@ fn handle_runtime_event(
     match event {
         iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(_window_id, true)),
         iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocused(_window_id, false)),
+        iced::Event::Window(window::Event::Moved(position)) => {
+            Some(Message::WindowMoved(_window_id, position))
+        }
         iced::Event::Keyboard(
             keyboard::Event::KeyPressed { key, modifiers, .. },
         ) if status == event::Status::Ignored => match key {
@@ -633,6 +680,56 @@ fn handle_runtime_event(
         },
         _ => None,
     }
+}
+
+fn window_position_file() -> Option<PathBuf> {
+    let app_data = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(app_data).join("LATCH").join("window-position.txt"))
+}
+
+fn load_window_position() -> Option<Point> {
+    let path = window_position_file()?;
+    let contents = fs::read_to_string(path).ok()?;
+    let (x, y) = contents.trim().split_once(',')?;
+    let point = Point::new(x.parse().ok()?, y.parse().ok()?);
+
+    if point.x.is_finite() && point.y.is_finite() {
+        Some(point)
+    } else {
+        None
+    }
+}
+
+fn save_window_position(position: Point) {
+    if !position.x.is_finite() || !position.y.is_finite() {
+        return;
+    }
+
+    let Some(path) = window_position_file() else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+
+    if fs::create_dir_all(parent).is_ok() {
+        let contents = format!("{:.2},{:.2}", position.x, position.y);
+        let _ = fs::write(path, contents);
+    }
+}
+
+fn initial_window_position(window_size: Size, monitor_size: Size) -> Point {
+    let max_x = (monitor_size.width - window_size.width).max(0.0);
+    let max_y = (monitor_size.height - window_size.height).max(0.0);
+
+    if let Some(saved) = load_window_position() {
+        return Point::new(saved.x.clamp(0.0, max_x), saved.y.clamp(0.0, max_y));
+    }
+
+    Point::new(
+        max_x / 2.0,
+        (monitor_size.height * 0.25).clamp(0.0, max_y),
+    )
 }
 
 fn start_discovery_worker() -> Receiver<Vec<DiscoveredApp>> {
@@ -772,12 +869,7 @@ fn shell_open(path: &std::path::Path) -> bool {
 pub fn run() -> iced::Result {
     let window_settings = window::Settings {
         size: Size::new(WINDOW_WIDTH, BASE_HEIGHT),
-        position: window::Position::SpecificWith(|size, monitor| {
-            Point::new(
-                (monitor.width - size.width) / 2.0,
-                (monitor.height * 0.14).max(70.0),
-            )
-        }),
+        position: window::Position::SpecificWith(initial_window_position),
         min_size: Some(Size::new(WINDOW_WIDTH, BASE_HEIGHT)),
         max_size: Some(Size::new(WINDOW_WIDTH, WINDOW_MAX_HEIGHT)),
         visible: true,
