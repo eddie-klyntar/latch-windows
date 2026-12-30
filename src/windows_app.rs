@@ -24,7 +24,7 @@ use windows_sys::Win32::{
         },
     },
 };
-use wintheon::file::{FileEntry, FileIcon, IconSize, Priority};
+use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
 const APP_VERSION: &str = "0.0.0.4";
@@ -376,7 +376,7 @@ impl LatchApp {
                     ui.add_space(8.0);
 
                     let search = egui::TextEdit::singleline(&mut self.query)
-                        .frame(egui::Frame::NONE)
+                        .frame(false)
                         .margin(egui::Margin::ZERO)
                         .font(FontId::proportional(17.0))
                         .hint_text(RichText::new("Search apps…").color(MUTED))
