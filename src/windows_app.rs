@@ -1,9 +1,10 @@
-//! LATCH 0.0.0.5 — lightweight Win32/GDI command palette.
+//! LATCH 0.0.0.6 — lightweight Win32/GDI command palette.
 //!
-//! No egui, eframe, Glow, GPU context, or always-on-top window. The shell
-//! catalogue is indexed in the background, while shell icons are extracted
-//! only for visible results. The unowned WS_EX_APPWINDOW top-level window
-//! keeps a taskbar button and minimizes when another app takes focus.
+//! The search field is drawn directly with GDI; there is no child EDIT
+//! control, egui, eframe, Glow, or GPU rendering context. Losing activation
+//! never hides the window: screenshots and app switching leave the palette
+//! in place behind the foreground application. It can be hidden explicitly
+//! with Escape or the global shortcut, and restored from the taskbar/hotkey.
 
 use std::{
     collections::HashSet,
@@ -18,34 +19,33 @@ use windows_sys::Win32::{
     Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint,
-        Ellipse, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkColor,
-        SetBkMode, SetTextColor, StretchDIBits, TextOutW, BITMAPINFO, BITMAPINFOHEADER,
-        PAINTSTRUCT,
+        Ellipse, FillRect, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx,
+        RoundRect, SelectObject, SetBkMode, SetTextColor, StretchDIBits, TextOutW,
+        BITMAPINFO, BITMAPINFOHEADER, PAINTSTRUCT,
     },
     System::LibraryLoader::GetModuleHandleW,
     UI::{
-        Input::KeyboardAndMouse::{GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey},
+        Input::KeyboardAndMouse::{
+            GetKeyState, RegisterHotKey, SetFocus, UnregisterHotKey,
+        },
         WindowsAndMessaging::{
-            CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-            DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics,
-            GetWindowLongPtrW, GetWindowTextW, KillTimer, LoadCursorW,
-            PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
-            SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetTimer, ShowWindow,
-            TranslateMessage, CREATESTRUCTW, MSG, WNDCLASSW, WNDPROC,
-            CS_DBLCLKS, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA,
-            GWLP_WNDPROC, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_NOZORDER,
-            SWP_SHOWWINDOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
-            WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-            WM_LBUTTONUP, WM_NCCREATE, WM_PAINT, WM_TIMER, WS_CHILD,
-            WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-            WS_VISIBLE, ES_AUTOHSCROLL, SM_CXSCREEN, SM_CYSCREEN,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+            GetClientRect, GetMessageW, GetSystemMetrics, LoadCursorW, PostQuitMessage,
+            RegisterClassW, SetForegroundWindow, SetWindowPos, ShowWindow, TranslateMessage,
+            CREATESTRUCTW, MSG, WNDCLASSW, CS_DBLCLKS, CS_DROPSHADOW, CS_HREDRAW,
+            CS_VREDRAW, GWLP_USERDATA, SW_MINIMIZE, SW_RESTORE, SW_SHOW,
+            SWP_NOZORDER, SWP_SHOWWINDOW, WA_INACTIVE, WM_ACTIVATE, WM_APP,
+            WM_CHAR, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
+            WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NCCREATE, WM_PAINT, WM_SIZE,
+            WM_TIMER, SIZE_MINIMIZED, SIZE_RESTORED, WS_CLIPCHILDREN,
+            WS_EX_APPWINDOW, WS_POPUP, WS_SYSMENU, SM_CXSCREEN, SM_CYSCREEN,
         },
     },
 };
 use wintheon::file::{FileEntry, FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.5";
+const APP_VERSION: &str = "0.0.0.6";
 const CLASS_NAME: &str = "LatchWin32Palette";
 const WINDOW_WIDTH: i32 = 620;
 const COMPACT_HEIGHT: i32 = 76;
@@ -56,33 +56,14 @@ const ROW_HEIGHT: i32 = 44;
 const FOOTER_HEIGHT: i32 = 25;
 const MAX_RESULTS: usize = 6;
 
-const SEARCH_ID: i32 = 1001;
 const TIMER_ID: usize = 1;
 const HOTKEY_ID: i32 = 0x4C41;
+const WM_APP_REPAINT: u32 = WM_APP + 1;
 
-const WM_APP_LAUNCH: u32 = WM_APP + 1;
-const WM_APP_HIDE: u32 = WM_APP + 2;
-const WM_APP_UP: u32 = WM_APP + 3;
-const WM_APP_DOWN: u32 = WM_APP + 4;
-const WM_APP_QUIT: u32 = WM_APP + 5;
-
-const WM_NC_CREATE: u32 = WM_NCCREATE;
-const WM_CREATE_MSG: u32 = WM_CREATE;
-const WM_DESTROY_MSG: u32 = WM_DESTROY;
-const WM_CLOSE_MSG: u32 = WM_CLOSE;
-const WM_PAINT_MSG: u32 = WM_PAINT;
-const WM_COMMAND_MSG: u32 = WM_COMMAND;
-const WM_HOTKEY_MSG: u32 = WM_HOTKEY;
-const WM_ACTIVATE_MSG: u32 = WM_ACTIVATE;
-const WM_TIMER_MSG: u32 = WM_TIMER;
-const WM_CTLCOLOREDIT_MSG: u32 = WM_CTLCOLOREDIT;
-const WM_LBUTTONUP_MSG: u32 = WM_LBUTTONUP;
-const WM_LBUTTONDBLCLK_MSG: u32 = WM_LBUTTONDBLCLK;
-
-const EN_CHANGE: u32 = 0x0300;
 const VK_SPACE: u32 = 0x20;
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
+const VK_BACK: usize = 0x08;
 const VK_UP: usize = 0x26;
 const VK_DOWN: usize = 0x28;
 const VK_Q: usize = 0x51;
@@ -92,14 +73,6 @@ const MOD_ALT: u32 = 0x0001;
 const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const MOD_NOREPEAT: u32 = 0x4000;
-
-const EM_SETSEL: u32 = 0x00B1;
-const EM_SETCUEBANNER: u32 = 0x1501;
-const WM_SETFONT: u32 = 0x0030;
-
-const SW_MINIMIZE_VALUE: i32 = SW_MINIMIZE;
-const SW_RESTORE_VALUE: i32 = SW_RESTORE;
-const SW_SHOW_VALUE: i32 = SW_SHOW;
 
 const ICON_SIZE: usize = 32;
 const ICON_DRAW_SIZE: i32 = 30;
@@ -120,12 +93,13 @@ const WHITE: COLORREF = rgb(255, 255, 255);
 const PS_SOLID_VALUE: i32 = 0;
 const PS_NULL_VALUE: i32 = 5;
 const TRANSPARENT_BK: i32 = 1;
-const OPAQUE_BK: i32 = 2;
 const DIB_RGB_COLORS_VALUE: u32 = 0;
 const SRCCOPY_VALUE: u32 = 0x00CC0020;
 const BI_RGB_VALUE: u32 = 0;
 const SWP_SHOWWINDOW_VALUE: u32 = SWP_SHOWWINDOW;
 const SWP_NOZORDER_VALUE: u32 = SWP_NOZORDER;
+const ERASE_BACKGROUND_MSG: u32 = 0x0014;
+const CLOSE_GLYPH_RIGHT: i32 = 36;
 
 #[derive(Clone)]
 struct DiscoveredApp {
@@ -156,19 +130,14 @@ struct IconResult {
 
 struct AppState {
     hwnd: HWND,
-    edit: HWND,
     instance: HINSTANCE,
-    edit_original_proc: isize,
-
     font: *mut c_void,
-    edit_brush: *mut c_void,
-    window_brush: *mut c_void,
-    search_brush: *mut c_void,
 
     apps: Vec<AppEntry>,
     filtered: Vec<usize>,
     selected: usize,
     query: String,
+    pending_high_surrogate: Option<u16>,
     indexing: bool,
 
     discovery_rx: Receiver<Vec<DiscoveredApp>>,
@@ -177,7 +146,6 @@ struct AppState {
     icon_generation: u64,
 
     visible: bool,
-    focus_watch_armed: bool,
     hotkey_registered: bool,
     hotkey_label: String,
 }
@@ -246,8 +214,7 @@ fn discover_applications() -> Vec<DiscoveredApp> {
             continue;
         }
 
-        let key = name.to_lowercase();
-        if !seen.insert(key) {
+        if !seen.insert(name.to_lowercase()) {
             continue;
         }
 
@@ -276,19 +243,14 @@ impl AppState {
     ) -> Self {
         Self {
             hwnd: null_mut(),
-            edit: null_mut(),
             instance,
-            edit_original_proc: 0,
-
             font: null_mut(),
-            edit_brush: null_mut(),
-            window_brush: null_mut(),
-            search_brush: null_mut(),
 
             apps: Vec::new(),
             filtered: Vec::new(),
             selected: 0,
             query: String::new(),
+            pending_high_surrogate: None,
             indexing: true,
 
             discovery_rx,
@@ -297,7 +259,6 @@ impl AppState {
             icon_generation: 0,
 
             visible: true,
-            focus_watch_armed: false,
             hotkey_registered: false,
             hotkey_label: "Registering…".to_owned(),
         }
@@ -311,14 +272,49 @@ impl AppState {
         self.query = query;
         self.icon_generation = self.icon_generation.wrapping_add(1);
 
-        // Keep the shell icon descriptors, but discard raster data from the
-        // previous query so the icon cache stays bounded to recent results.
+        // Keep raster memory bounded to the current visible result set.
         for app in &mut self.apps {
             app.icon_requested = false;
             app.icon_bgra = None;
         }
 
         self.rebuild_filter();
+    }
+
+    fn append_text_unit(&mut self, unit: u16) {
+        match unit {
+            0x0008 => {
+                self.query.pop();
+                self.pending_high_surrogate = None;
+            }
+            0x000D | 0x000A | 0x001B | 0x0009 => {}
+            0xD800..=0xDBFF => {
+                self.pending_high_surrogate = Some(unit);
+            }
+            0xDC00..=0xDFFF => {
+                if let Some(high) = self.pending_high_surrogate.take() {
+                    let scalar = 0x10000
+                        + (((high as u32 - 0xD800) << 10)
+                            | (unit as u32 - 0xDC00));
+                    if let Some(ch) = char::from_u32(scalar) {
+                        self.query.push(ch);
+                    }
+                }
+            }
+            value if value >= 0x20 => {
+                self.pending_high_surrogate = None;
+                if let Some(ch) = char::from_u32(value as u32) {
+                    self.query.push(ch);
+                }
+            }
+            _ => {}
+        }
+
+        if self.query.chars().count() > 255 {
+            self.query = self.query.chars().take(255).collect();
+        }
+
+        self.set_query(self.query.clone());
     }
 
     fn rebuild_filter(&mut self) {
@@ -403,20 +399,16 @@ impl AppState {
             if let Some(mut rgba) = result.pixels_rgba {
                 if rgba.len() == ICON_SIZE * ICON_SIZE * 4 {
                     // GDI's 32-bit BI_RGB DIB expects BGRA channel order.
-                    // Composite transparent pixels on the palette's row colour
-                    // because StretchDIBits does not blend alpha.
+                    // StretchDIBits ignores alpha, so composite on row colour.
                     for pixel in rgba.chunks_exact_mut(4) {
                         let alpha = pixel[3] as u16;
                         let inv = 255 - alpha;
                         let red = (pixel[0] as u16 * alpha
-                            + ICON_BG_R as u16 * inv)
-                            / 255;
+                            + ICON_BG_R as u16 * inv) / 255;
                         let green = (pixel[1] as u16 * alpha
-                            + ICON_BG_G as u16 * inv)
-                            / 255;
+                            + ICON_BG_G as u16 * inv) / 255;
                         let blue = (pixel[2] as u16 * alpha
-                            + ICON_BG_B as u16 * inv)
-                            / 255;
+                            + ICON_BG_B as u16 * inv) / 255;
 
                         pixel[0] = blue as u8;
                         pixel[1] = green as u8;
@@ -473,10 +465,12 @@ impl AppState {
             self.filtered.len().clamp(1, MAX_RESULTS)
         };
 
-        COMPACT_HEIGHT
-            + (rows as i32 * ROW_HEIGHT)
-            + FOOTER_HEIGHT
-            + 8
+        COMPACT_HEIGHT + rows as i32 * ROW_HEIGHT + FOOTER_HEIGHT + 8
+    }
+
+    fn visible_start(&self) -> usize {
+        self.selected
+            .saturating_sub(MAX_RESULTS.saturating_sub(1))
     }
 
     fn launch_selected(&mut self) {
@@ -485,8 +479,9 @@ impl AppState {
         };
 
         let path = self.apps[index].launch_path.clone();
-        shell_open(&path);
-        self.minimize();
+        if shell_open(&path) {
+            self.minimize();
+        }
     }
 
     fn minimize(&mut self) {
@@ -495,36 +490,27 @@ impl AppState {
         }
 
         self.visible = false;
-        self.focus_watch_armed = false;
         self.query.clear();
+        self.pending_high_surrogate = None;
         self.filtered.clear();
         self.selected = 0;
         self.icon_generation = self.icon_generation.wrapping_add(1);
 
-        if !self.edit.is_null() {
-            unsafe {
-                SetWindowTextW(self.edit, wide("").as_ptr());
-            }
-        }
-
         unsafe {
             resize_palette(self);
-            ShowWindow(self.hwnd, SW_MINIMIZE_VALUE);
+            ShowWindow(self.hwnd, SW_MINIMIZE);
         }
     }
 
     fn show(&mut self) {
         self.visible = true;
-        self.focus_watch_armed = false;
         self.query.clear();
+        self.pending_high_surrogate = None;
         self.filtered.clear();
         self.selected = 0;
         self.icon_generation = self.icon_generation.wrapping_add(1);
 
         unsafe {
-            if !self.edit.is_null() {
-                SetWindowTextW(self.edit, wide("").as_ptr());
-            }
             resize_palette(self);
             let (x, y) = launcher_position();
             SetWindowPos(
@@ -534,16 +520,17 @@ impl AppState {
                 y,
                 WINDOW_WIDTH,
                 self.current_height(),
-                SWP_NOZORDER_VALUE | SWP_SHOWWINDOW_VALUE,
+                SWP_NOZORDER | SWP_SHOWWINDOW,
             );
-            ShowWindow(self.hwnd, SW_RESTORE_VALUE);
+            ShowWindow(self.hwnd, SW_RESTORE);
             SetForegroundWindow(self.hwnd);
-            SetFocus(self.edit);
-            if !self.edit.is_null() {
-                SendMessageW(self.edit, EM_SETSEL, 0, -1);
-            }
+            SetFocus(self.hwnd);
             InvalidateRect(self.hwnd, null(), 1);
         }
+    }
+
+    fn resize(&self) {
+        unsafe { resize_palette(self) };
     }
 }
 
@@ -556,7 +543,6 @@ fn launcher_position() -> (i32, i32) {
 }
 
 unsafe fn resize_palette(state: &AppState) {
-    let height = state.current_height();
     let (x, y) = launcher_position();
     SetWindowPos(
         state.hwnd,
@@ -564,8 +550,8 @@ unsafe fn resize_palette(state: &AppState) {
         x,
         y,
         WINDOW_WIDTH,
-        height,
-        SWP_NOZORDER_VALUE,
+        state.current_height(),
+        SWP_NOZORDER,
     );
 }
 
@@ -603,7 +589,6 @@ unsafe fn draw_text(
 ) {
     let text = wide(value);
     SetTextColor(hdc, color);
-    SetBkMode(hdc, TRANSPARENT_BK);
     TextOutW(hdc, x, y, text.as_ptr(), (text.len() - 1) as i32);
 }
 
@@ -620,6 +605,31 @@ unsafe fn draw_search_glyph(hdc: *mut c_void, x: i32, y: i32) {
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
     DeleteObject(brush);
+    DeleteObject(pen);
+}
+
+unsafe fn draw_caret(hdc: *mut c_void, query: &str, font: *mut c_void) {
+    if query.is_empty() {
+        return;
+    }
+
+    let encoded = wide(query);
+    let mut extent = windows_sys::Win32::Foundation::SIZE { cx: 0, cy: 0 };
+    let old_font = SelectObject(hdc, font);
+    GetTextExtentPoint32W(
+        hdc,
+        encoded.as_ptr(),
+        (encoded.len() - 1) as i32,
+        &mut extent,
+    );
+    SelectObject(hdc, old_font);
+
+    let x = (77 + extent.cx + 1).min(WINDOW_WIDTH - 50);
+    let pen = CreatePen(PS_SOLID_VALUE, 1, ACCENT);
+    let old_pen = SelectObject(hdc, pen);
+    MoveToEx(hdc, x, 25, null_mut());
+    LineTo(hdc, x, 49);
+    SelectObject(hdc, old_pen);
     DeleteObject(pen);
 }
 
@@ -706,8 +716,6 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
         Some(BORDER),
     );
 
-    // Single search surface — no banner, section heading, or permanent
-    // application catalogue.
     fill_round_rect(
         hdc,
         10,
@@ -721,7 +729,13 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
 
     draw_search_glyph(hdc, 28, 27);
 
-    // Close affordance is deliberately quiet and lives inside the search bar.
+    if state.query.is_empty() {
+        draw_text(hdc, 77, 28, "Search apps…", MUTED);
+    } else {
+        draw_text(hdc, 77, 28, &state.query, TEXT);
+        draw_caret(hdc, &state.query, state.font);
+    }
+
     draw_text(hdc, client.right - 32, 27, "×", MUTED);
 
     if !state.query.trim().is_empty() {
@@ -730,11 +744,13 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
         } else if state.filtered.is_empty() {
             draw_text(hdc, 18, RESULTS_TOP + 12, "No matching apps", MUTED);
         } else {
-            let visible_count = state.filtered.len().min(MAX_RESULTS);
+            let start = state.visible_start();
+            let end = state.filtered.len().min(start + MAX_RESULTS);
 
-            for position in 0..visible_count {
+            for position in start..end {
                 let app_index = state.filtered[position];
-                let top = RESULTS_TOP + 4 + position as i32 * ROW_HEIGHT;
+                let visible_row = position - start;
+                let top = RESULTS_TOP + 4 + visible_row as i32 * ROW_HEIGHT;
                 let bottom = top + ROW_HEIGHT - 2;
                 let selected = state.selected == position;
                 let row_fill = if selected { ROW_SELECTED } else { BG };
@@ -761,7 +777,6 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
                         None,
                     );
                 } else {
-                    // Subtle hover/selection treatment without boxed cards.
                     let _ = ROW_HOVER;
                 }
 
@@ -803,20 +818,6 @@ unsafe fn paint(hwnd: HWND, state: &mut AppState) {
     EndPaint(hwnd, &paint_struct);
 }
 
-unsafe fn request_search_text(state: &mut AppState) {
-    if state.edit.is_null() {
-        return;
-    }
-
-    let mut buffer = vec![0u16; 512];
-    let copied = GetWindowTextW(state.edit, buffer.as_mut_ptr(), buffer.len() as i32).max(0)
-        as usize;
-    let query = String::from_utf16_lossy(&buffer[..copied]);
-    state.set_query(query);
-    resize_palette(state);
-    InvalidateRect(state.hwnd, null(), 1);
-}
-
 unsafe fn register_global_hotkey(state: &mut AppState) {
     let candidates = [
         (MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, "Ctrl + Alt + Space"),
@@ -835,110 +836,20 @@ unsafe fn register_global_hotkey(state: &mut AppState) {
     state.hotkey_label = "Shortcut unavailable".to_owned();
 }
 
-unsafe fn create_controls(hwnd: HWND, state: &mut AppState) {
-    state.font = CreateFontW(
-        -18,
-        0,
-        0,
-        0,
-        400,
-        0,
-        0,
-        0,
-        1,
-        0,
-        0,
-        5,
-        0,
-        wide("Segoe UI").as_ptr(),
-    );
+fn shell_open(path: &std::path::Path) -> bool {
+    let operation = wide("open");
+    let target = wide(&path.to_string_lossy());
 
-    state.edit_brush = CreateSolidBrush(SEARCH_BG);
-    state.window_brush = CreateSolidBrush(BG);
-    state.search_brush = CreateSolidBrush(SEARCH_BG);
-
-    let edit_class = wide("EDIT");
-    let empty = wide("");
-    state.edit = CreateWindowExW(
-        0,
-        edit_class.as_ptr(),
-        empty.as_ptr(),
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
-        58,
-        21,
-        WINDOW_WIDTH - 110,
-        34,
-        hwnd,
-        SEARCH_ID as usize as *mut c_void,
-        state.instance,
-        null(),
-    );
-
-    if !state.edit.is_null() {
-        SendMessageW(state.edit, WM_SETFONT, state.font as usize, 1);
-
-        let cue = wide("Search apps…");
-        SendMessageW(
-            state.edit,
-            EM_SETCUEBANNER,
+    unsafe {
+        let result = windows_sys::Win32::UI::Shell::ShellExecuteW(
+            null_mut(),
+            operation.as_ptr(),
+            target.as_ptr(),
+            null(),
+            null(),
             1,
-            cue.as_ptr() as LPARAM,
-        );
-
-        state.edit_original_proc = GetWindowLongPtrW(state.edit, GWLP_WNDPROC);
-        if state.edit_original_proc != 0 {
-            SetWindowLongPtrW(
-                state.edit,
-                GWLP_USERDATA,
-                state.edit_original_proc,
-            );
-            SetWindowLongPtrW(state.edit, GWLP_WNDPROC, edit_window_proc as usize as isize);
-        }
-    }
-
-    register_global_hotkey(state);
-    SetTimer(hwnd, TIMER_ID, 80, None);
-}
-
-unsafe extern "system" fn edit_window_proc(
-    hwnd: HWND,
-    message: u32,
-    wparam: WPARAM,
-    lparam: LPARAM,
-) -> LRESULT {
-    if message == 0x0100 {
-        let parent = windows_sys::Win32::UI::WindowsAndMessaging::GetParent(hwnd);
-        match wparam {
-            VK_RETURN => {
-                PostMessageW(parent, WM_APP_LAUNCH, 0, 0);
-                return 0;
-            }
-            VK_ESCAPE => {
-                PostMessageW(parent, WM_APP_HIDE, 0, 0);
-                return 0;
-            }
-            VK_UP => {
-                PostMessageW(parent, WM_APP_UP, 0, 0);
-                return 0;
-            }
-            VK_DOWN => {
-                PostMessageW(parent, WM_APP_DOWN, 0, 0);
-                return 0;
-            }
-            VK_Q if (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0 => {
-                PostMessageW(parent, WM_APP_QUIT, 0, 0);
-                return 0;
-            }
-            _ => {}
-        }
-    }
-
-    let original = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-    if original != 0 {
-        let proc: WNDPROC = Some(std::mem::transmute(original));
-        CallWindowProcW(proc, hwnd, message, wparam, lparam)
-    } else {
-        DefWindowProcW(hwnd, message, wparam, lparam)
+        ) as isize;
+        result > 32
     }
 }
 
@@ -948,55 +859,112 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if message == WM_NC_CREATE {
+    if message == WM_NCCREATE {
         let create = &*(lparam as *const CREATESTRUCTW);
-        SetWindowLongPtrW(
+        windows_sys::Win32::UI::WindowsAndMessaging::SetWindowLongPtrW(
             hwnd,
             GWLP_USERDATA,
             create.lpCreateParams as isize,
         );
     }
 
-    let state_ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut AppState;
+    let state_ptr = windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+        hwnd,
+        GWLP_USERDATA,
+    ) as *mut AppState;
+
     if state_ptr.is_null() {
         return DefWindowProcW(hwnd, message, wparam, lparam);
     }
     let state = &mut *state_ptr;
 
     match message {
-        WM_CREATE_MSG => {
+        WM_CREATE => {
             state.hwnd = hwnd;
-            create_controls(hwnd, state);
-            SetFocus(state.edit);
+            state.font = CreateFontW(
+                -19,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                wide("Segoe UI").as_ptr(),
+            );
+            register_global_hotkey(state);
+            windows_sys::Win32::UI::WindowsAndMessaging::SetTimer(hwnd, TIMER_ID, 80, None);
+            SetFocus(hwnd);
             0
         }
-        WM_COMMAND_MSG => {
-            let control_id = (wparam & 0xFFFF) as i32;
-            let notification = ((wparam >> 16) & 0xFFFF) as u32;
+        WM_CHAR => {
+            state.append_text_unit(wparam as u16);
+            resize_palette(state);
+            InvalidateRect(hwnd, null(), 1);
+            0
+        }
+        WM_KEYDOWN => {
+            let ctrl = (GetKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
 
-            if control_id == SEARCH_ID && notification == EN_CHANGE {
-                request_search_text(state);
+            match wparam {
+                VK_RETURN => {
+                    state.launch_selected();
+                    0
+                }
+                VK_ESCAPE => {
+                    state.minimize();
+                    0
+                }
+                VK_UP => {
+                    state.selected = state.selected.saturating_sub(1);
+                    InvalidateRect(hwnd, null(), 1);
+                    0
+                }
+                VK_DOWN => {
+                    if !state.filtered.is_empty() {
+                        state.selected = (state.selected + 1).min(state.filtered.len() - 1);
+                    }
+                    InvalidateRect(hwnd, null(), 1);
+                    0
+                }
+                VK_Q if ctrl => {
+                    DestroyWindow(hwnd);
+                    0
+                }
+                VK_BACK => {
+                    state.query.pop();
+                    state.set_query(state.query.clone());
+                    resize_palette(state);
+                    InvalidateRect(hwnd, null(), 1);
+                    0
+                }
+                _ => DefWindowProcW(hwnd, message, wparam, lparam),
             }
-            0
         }
-        WM_CTLCOLOREDIT_MSG => {
-            let hdc = lparam as *mut c_void;
-            SetTextColor(hdc, TEXT);
-            SetBkColor(hdc, SEARCH_BG);
-            SetBkMode(hdc, OPAQUE_BK);
-            state.edit_brush as isize
-        }
-        WM_ACTIVATE_MSG => {
-            let activation = (wparam & 0xFFFF) as u32;
-            if activation == WA_INACTIVE && state.visible && state.focus_watch_armed {
-                state.minimize();
-            } else if activation != WA_INACTIVE {
+        WM_ACTIVATE => {
+            // Deliberately do nothing when WA_INACTIVE: launching Snipping Tool,
+            // opening another app, or taking a screenshot must not hide LATCH.
+            if (wparam & 0xFFFF) as u32 != WA_INACTIVE {
                 state.visible = true;
-                state.focus_watch_armed = true;
             }
             0
         }
-        WM_HOTKEY_MSG if wparam == HOTKEY_ID as usize => {
+        WM_SIZE => {
+            if wparam as u32 == SIZE_MINIMIZED {
+                state.visible = false;
+            } else if wparam as u32 == SIZE_RESTORED {
+                state.visible = true;
+                SetFocus(hwnd);
+                InvalidateRect(hwnd, null(), 1);
+            }
+            0
+        }
+        WM_HOTKEY if wparam == HOTKEY_ID as usize => {
             if state.visible {
                 state.minimize();
             } else {
@@ -1004,107 +972,70 @@ unsafe extern "system" fn window_proc(
             }
             0
         }
-        WM_TIMER_MSG if wparam == TIMER_ID => {
-            let changed = state.process_background_results();
-            if changed {
+        WM_TIMER if wparam == TIMER_ID => {
+            if state.process_background_results() {
                 resize_palette(state);
                 InvalidateRect(hwnd, null(), 1);
             }
             0
         }
-        WM_APP_LAUNCH => {
-            state.launch_selected();
-            0
-        }
-        WM_APP_HIDE => {
-            state.minimize();
-            0
-        }
-        WM_APP_UP => {
-            state.selected = state.selected.saturating_sub(1);
+        WM_APP_REPAINT => {
             InvalidateRect(hwnd, null(), 1);
             0
         }
-        WM_APP_DOWN => {
-            if !state.filtered.is_empty() {
-                state.selected = (state.selected + 1).min(state.filtered.len() - 1);
-            }
-            InvalidateRect(hwnd, null(), 1);
-            0
-        }
-        WM_APP_QUIT => {
-            DestroyWindow(hwnd);
-            0
-        }
-        WM_LBUTTONUP_MSG | WM_LBUTTONDBLCLK_MSG => {
+        WM_LBUTTONUP | WM_LBUTTONDBLCLK => {
             let x = (lparam as u16) as i16 as i32;
             let y = ((lparam >> 16) as u16) as i16 as i32;
 
-            if y < SEARCH_TOP + SEARCH_HEIGHT && x > WINDOW_WIDTH - 48 {
+            if y < SEARCH_TOP + SEARCH_HEIGHT && x > WINDOW_WIDTH - CLOSE_GLYPH_RIGHT {
                 DestroyWindow(hwnd);
                 return 0;
             }
 
+            if y < SEARCH_TOP + SEARCH_HEIGHT {
+                SetFocus(hwnd);
+                InvalidateRect(hwnd, null(), 1);
+                return 0;
+            }
+
             if !state.query.trim().is_empty() && y >= RESULTS_TOP + 4 {
+                let start = state.visible_start();
                 let row = ((y - (RESULTS_TOP + 4)) / ROW_HEIGHT) as usize;
-                if row < state.filtered.len().min(MAX_RESULTS) {
-                    state.selected = row;
-                    if message == WM_LBUTTONDBLCLK_MSG {
+                let position = start + row;
+
+                if position < state.filtered.len().min(start + MAX_RESULTS) {
+                    state.selected = position;
+                    if message == WM_LBUTTONDBLCLK {
                         state.launch_selected();
                     } else {
-                        SetFocus(state.edit);
+                        SetFocus(hwnd);
                         InvalidateRect(hwnd, null(), 1);
                     }
                 }
             }
             0
         }
-        WM_PAINT_MSG => {
+        WM_PAINT => {
             paint(hwnd, state);
             0
         }
-        WM_CLOSE_MSG => {
+        WM_CLOSE => {
             DestroyWindow(hwnd);
             0
         }
-        WM_DESTROY_MSG => {
-            KillTimer(hwnd, TIMER_ID);
+        WM_DESTROY => {
+            windows_sys::Win32::UI::WindowsAndMessaging::KillTimer(hwnd, TIMER_ID);
             if state.hotkey_registered {
                 UnregisterHotKey(hwnd, HOTKEY_ID);
             }
-
-            for object in [
-                state.font,
-                state.edit_brush,
-                state.window_brush,
-                state.search_brush,
-            ] {
-                if !object.is_null() {
-                    DeleteObject(object);
-                }
+            if !state.font.is_null() {
+                DeleteObject(state.font);
             }
-
             PostQuitMessage(0);
             0
         }
-        0x0014 => 1, // WM_ERASEBKGND — WM_PAINT draws the full opaque surface.
+        ERASE_BACKGROUND_MSG => 1,
         _ => DefWindowProcW(hwnd, message, wparam, lparam),
-    }
-}
-
-fn shell_open(path: &std::path::Path) {
-    let operation = wide("open");
-    let target = wide(&path.to_string_lossy());
-
-    unsafe {
-        windows_sys::Win32::UI::Shell::ShellExecuteW(
-            null_mut(),
-            operation.as_ptr(),
-            target.as_ptr(),
-            null(),
-            null(),
-            1,
-        );
     }
 }
 
@@ -1163,9 +1094,9 @@ pub fn run() {
             return;
         }
 
-        ShowWindow(hwnd, SW_SHOW_VALUE);
+        ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
-        SetFocus(state.edit);
+        SetFocus(hwnd);
 
         let mut message: MSG = std::mem::zeroed();
         loop {
