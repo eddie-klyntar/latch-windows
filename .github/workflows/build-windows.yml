@@ -1,0 +1,48 @@
+name: Build Windows EXE
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build x64 Windows executable
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Show toolchain versions
+        run: |
+          rustc --version
+          cargo --version
+
+      - name: Compile release executable
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Verify executable
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-msvc/release/latch.exe"
+          if (-not (Test-Path $exe)) {
+            throw "Expected executable was not created: $exe"
+          }
+          Get-Item $exe | Format-List Name, Length, FullName
+
+      - name: Upload executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: latch-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/latch.exe
+          if-no-files-found: error
+          retention-days: 3
