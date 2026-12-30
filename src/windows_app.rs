@@ -18,7 +18,7 @@ use windows_sys::Win32::{
     Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM},
     Graphics::Gdi::{
         BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, EndPaint,
-        Ellipse, FillRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkColor,
+        Ellipse, FillRect, InvalidateRect, LineTo, MoveToEx, RoundRect, SelectObject, SetBkColor,
         SetBkMode, SetTextColor, StretchDIBits, TextOutW, BITMAPINFO, BITMAPINFOHEADER,
         PAINTSTRUCT,
     },
@@ -28,7 +28,7 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow,
             DispatchMessageW, GetClientRect, GetMessageW, GetSystemMetrics,
-            GetWindowLongPtrW, GetWindowTextW, InvalidateRect, KillTimer, LoadCursorW,
+            GetWindowLongPtrW, GetWindowTextW, KillTimer, LoadCursorW,
             PostMessageW, PostQuitMessage, RegisterClassW, SendMessageW, SetForegroundWindow,
             SetWindowLongPtrW, SetWindowPos, SetWindowTextW, SetTimer, ShowWindow,
             TranslateMessage, CREATESTRUCTW, MSG, WNDCLASSW, WNDPROC,
@@ -36,7 +36,7 @@ use windows_sys::Win32::{
             GWLP_WNDPROC, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_NOZORDER,
             SWP_SHOWWINDOW, WA_INACTIVE, WM_ACTIVATE, WM_APP, WM_CLOSE, WM_COMMAND,
             WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_HOTKEY, WM_LBUTTONDBLCLK,
-            WM_LBUTTONUP, WM_NCCREATE, WM_PAINT, WM_SIZE, WM_TIMER, WS_CHILD,
+            WM_LBUTTONUP, WM_NCCREATE, WM_PAINT, WM_TIMER, WS_CHILD,
             WS_CLIPCHILDREN, WS_EX_APPWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
             WS_VISIBLE, ES_AUTOHSCROLL, SM_CXSCREEN, SM_CYSCREEN,
         },
@@ -117,8 +117,8 @@ const MUTED: COLORREF = rgb(137, 144, 155);
 const ACCENT: COLORREF = rgb(119, 166, 232);
 const WHITE: COLORREF = rgb(255, 255, 255);
 
-const PS_SOLID_VALUE: u32 = 0;
-const PS_NULL_VALUE: u32 = 5;
+const PS_SOLID_VALUE: i32 = 0;
+const PS_NULL_VALUE: i32 = 5;
 const TRANSPARENT_BK: i32 = 1;
 const OPAQUE_BK: i32 = 2;
 const DIB_RGB_COLORS_VALUE: u32 = 0;
