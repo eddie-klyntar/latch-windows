@@ -581,8 +581,8 @@ unsafe fn fill_round_rect(
 ) {
     let brush = CreateSolidBrush(fill);
     let pen = match border {
-        Some(color) => CreatePen(PS_SOLID_VALUE, 1, color as i32),
-        None => CreatePen(PS_NULL_VALUE, 0, fill as i32),
+        Some(color) => CreatePen(PS_SOLID_VALUE, 1, color),
+        None => CreatePen(PS_NULL_VALUE, 0, fill),
     };
 
     let old_brush = SelectObject(hdc, brush);
@@ -608,7 +608,7 @@ unsafe fn draw_text(
 }
 
 unsafe fn draw_search_glyph(hdc: *mut c_void, x: i32, y: i32) {
-    let pen = CreatePen(PS_SOLID_VALUE, 2, MUTED as i32);
+    let pen = CreatePen(PS_SOLID_VALUE, 2, MUTED);
     let brush = CreateSolidBrush(SEARCH_BG);
     let old_pen = SelectObject(hdc, pen);
     let old_brush = SelectObject(hdc, brush);
@@ -669,7 +669,7 @@ unsafe fn draw_generic_icon(hdc: *mut c_void, x: i32, y: i32, row_fill: COLORREF
         Some(BORDER),
     );
 
-    let pen = CreatePen(PS_SOLID_VALUE, 1, MUTED as i32);
+    let pen = CreatePen(PS_SOLID_VALUE, 1, MUTED);
     let old_pen = SelectObject(hdc, pen);
     MoveToEx(hdc, x + 8, y + 11, null_mut());
     LineTo(hdc, x + 22, y + 11);
