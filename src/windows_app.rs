@@ -691,7 +691,9 @@ fn load_window_position() -> Option<Point> {
     let path = window_position_file()?;
     let contents = fs::read_to_string(path).ok()?;
     let (x, y) = contents.trim().split_once(',')?;
-    let point = Point::new(x.parse().ok()?, y.parse().ok()?);
+    let x = x.parse::<f32>().ok()?;
+    let y = y.parse::<f32>().ok()?;
+    let point = Point::new(x, y);
 
     if point.x.is_finite() && point.y.is_finite() {
         Some(point)
