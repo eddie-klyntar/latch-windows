@@ -63,7 +63,6 @@ const WM_APP_REPAINT: u32 = WM_APP + 1;
 const VK_SPACE: u32 = 0x20;
 const VK_RETURN: usize = 0x0D;
 const VK_ESCAPE: usize = 0x1B;
-const VK_BACK: usize = 0x08;
 const VK_UP: usize = 0x26;
 const VK_DOWN: usize = 0x28;
 const VK_Q: usize = 0x51;
@@ -262,14 +261,6 @@ impl AppState {
             hotkey_registered: false,
             hotkey_label: "Registering…".to_owned(),
         }
-    }
-
-    fn set_query(&mut self, query: String) {
-        if query == self.query {
-            return;
-        }
-        self.query = query;
-        self.query_changed();
     }
 
     fn query_changed(&mut self) {
@@ -942,14 +933,6 @@ unsafe extern "system" fn window_proc(
                 }
                 VK_Q if ctrl => {
                     DestroyWindow(hwnd);
-                    0
-                }
-                VK_BACK => {
-                    if state.query.pop().is_some() {
-                        state.query_changed();
-                    }
-                    resize_palette(state);
-                    InvalidateRect(hwnd, null(), 1);
                     0
                 }
                 _ => DefWindowProcW(hwnd, message, wparam, lparam),
