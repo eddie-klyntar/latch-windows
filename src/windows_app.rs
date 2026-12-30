@@ -6,7 +6,6 @@
 
 use std::{
     collections::HashSet,
-    env,
     path::{Path, PathBuf},
     ptr::null_mut,
     sync::mpsc::{self, Receiver, Sender},
@@ -24,7 +23,7 @@ use windows_sys::Win32::{
         },
     },
 };
-use wintheon::file::{FileEntry, IconSize, Priority};
+use wintheon::file::{IconSize, Priority};
 use wintheon::gather::Gatherer;
 
 const APP_VERSION: &str = "0.0.0.3";
@@ -282,7 +281,7 @@ impl LatchApp {
                     ui.add_space(7.0);
 
                     let search = egui::TextEdit::singleline(&mut self.query)
-                        .frame(false)
+                        .frame(egui::Frame::NONE)
                         .margin(egui::Margin::ZERO)
                         .font(FontId::proportional(18.0))
                         .hint_text(RichText::new("Start typing…").color(MUTED))
