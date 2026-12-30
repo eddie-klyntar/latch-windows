@@ -97,7 +97,8 @@ enum Message {
     LaunchSelected,
     Launch(usize),
     Hotkey,
-    WindowFocused(bool),
+    WindowId(Option<window::Id>),
+    WindowFocused(window::Id, bool),
     Quit,
 }
 
@@ -114,6 +115,7 @@ struct Latch {
     hotkey_rx: Receiver<()>,
 
     window_focused: bool,
+    window_id: Option<window::Id>,
 }
 
 impl Latch {
@@ -134,10 +136,11 @@ impl Latch {
             icon_result_rx,
             hotkey_rx,
             window_focused: true,
+            window_id: None,
         };
 
         let focus = Task::batch([
-            window::gain_focus(window::Id::MAIN),
+            window::oldest().map(Message::WindowId),
             widget::operation::focus(widget::Id::new(SEARCH_INPUT_ID)),
         ]);
 
@@ -187,20 +190,20 @@ impl Latch {
                 }
                 Task::none()
             }
-            Message::LaunchSelected => {
-                self.launch_index(self.selected);
-                Task::none()
-            }
-            Message::Launch(index) => {
-                self.launch_index(index);
-                Task::none()
-            }
+            Message::LaunchSelected => self.launch_index(self.selected),
+            Message::Launch(index) => self.launch_index(index),
             Message::Hotkey => self.toggle_palette(),
-            Message::WindowFocused(focused) => {
-                self.window_focused = focused;
+            Message::WindowId(id) => {
+                self.window_id = id;
                 Task::none()
             }
-            Message::Quit => window::close(window::Id::MAIN),
+            Message::WindowFocused(id, focused) => {
+                if self.window_id == Some(id) {
+                    self.window_focused = focused;
+                }
+                Task::none()
+            }
+            Message::Quit => self.window_close_task(),
         }
     }
 
@@ -335,10 +338,28 @@ impl Latch {
     }
 
     fn resize_task(&self) -> Task<Message> {
-        window::resize(
-            window::Id::MAIN,
-            Size::new(WINDOW_WIDTH, self.desired_height()),
-        )
+        match self.window_id {
+            Some(id) => window::resize(id, Size::new(WINDOW_WIDTH, self.desired_height())),
+            None => Task::none(),
+        }
+    }
+
+    fn window_close_task(&self) -> Task<Message> {
+        self.window_id
+            .map(window::close)
+            .unwrap_or_else(Task::none)
+    }
+
+    fn minimize_task(&self, minimized: bool) -> Task<Message> {
+        self.window_id
+            .map(|id| window::minimize(id, minimized))
+            .unwrap_or_else(Task::none)
+    }
+
+    fn gain_focus_task(&self) -> Task<Message> {
+        self.window_id
+            .map(window::gain_focus)
+            .unwrap_or_else(Task::none)
     }
 
     fn desired_height(&self) -> f32 {
@@ -355,9 +376,9 @@ impl Latch {
         (BASE_HEIGHT + 12.0 + rows as f32 * RESULT_HEIGHT).min(WINDOW_MAX_HEIGHT)
     }
 
-    fn launch_index(&mut self, position: usize) {
+    fn launch_index(&mut self, position: usize) -> Task<Message> {
         let Some(&app_index) = self.filtered.get(position) else {
-            return;
+            return Task::none();
         };
 
         let path = self.apps[app_index].launch_path.clone();
@@ -366,7 +387,9 @@ impl Latch {
             self.filtered.clear();
             self.selected = 0;
             self.window_focused = false;
-            let _ = window::minimize::<Message>(window::Id::MAIN, true);
+            self.minimize_task(true)
+        } else {
+            Task::none()
         }
     }
 
@@ -378,7 +401,7 @@ impl Latch {
             self.selected = 0;
             Task::batch([
                 self.resize_task(),
-                window::minimize(window::Id::MAIN, true),
+                self.minimize_task(true),
             ])
         } else {
             self.window_focused = true;
@@ -387,8 +410,8 @@ impl Latch {
             self.selected = 0;
             Task::batch([
                 self.resize_task(),
-                window::minimize(window::Id::MAIN, false),
-                window::gain_focus(window::Id::MAIN),
+                self.minimize_task(false),
+                self.gain_focus_task(),
                 widget::operation::focus(widget::Id::new(SEARCH_INPUT_ID)),
             ])
         }
@@ -577,8 +600,8 @@ fn handle_runtime_event(
     _window_id: window::Id,
 ) -> Option<Message> {
     match event {
-        iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(true)),
-        iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocused(false)),
+        iced::Event::Window(window::Event::Focused) => Some(Message::WindowFocused(_window_id, true)),
+        iced::Event::Window(window::Event::Unfocused) => Some(Message::WindowFocused(_window_id, false)),
         iced::Event::Keyboard(
             keyboard::Event::KeyPressed { key, modifiers, .. },
         ) if status == event::Status::Ignored => match key {
