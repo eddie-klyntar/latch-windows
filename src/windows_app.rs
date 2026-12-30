@@ -1,31 +1,34 @@
-//! LATCH 0.0.0.2 — compact, custom-drawn Windows command launcher.
+//! LATCH 0.0.0.3 — a compact Windows command palette.
 //!
-//! The UI is rendered by egui/eframe. Windows-specific integration stays native:
-//! Start Menu/Desktop discovery, ShellExecute launching, and a registered global
-//! hotkey on a dedicated Win32 message thread.
+//! The idle window is a single search field. Typing expands it into a short,
+//! ranked list of launchable applications with their real Windows shell icons.
+//! Discovery and icon extraction happen off the UI thread via wintheon.
 
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     env,
     path::{Path, PathBuf},
-    ptr::{null, null_mut},
+    ptr::null_mut,
     sync::mpsc::{self, Receiver, Sender},
     thread,
 };
 
-use eframe::egui::{
-    self, Align2, Color32, FontId, Key, RichText, Sense, Stroke, Vec2,
-};
+use eframe::egui::{self, Align2, Color32, FontId, Key, RichText, Sense, Stroke, Vec2};
 use windows_sys::Win32::{
     Foundation::WPARAM,
     UI::{
         Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey},
-        Shell::ShellExecuteW,
-        WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage},
+        WindowsAndMessaging::{
+            DispatchMessageW, GetMessageW, GetSystemMetrics, MSG, TranslateMessage,
+            SM_CXSCREEN, SM_CYSCREEN,
+        },
     },
 };
+use wintheon::file::{FileEntry, IconSize, Priority};
+use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.2";
+const APP_VERSION: &str = "0.0.0.3";
+
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
 const WM_HOTKEY: u32 = 0x0312;
@@ -34,25 +37,36 @@ const MOD_CONTROL: u32 = 0x0002;
 const MOD_SHIFT: u32 = 0x0004;
 const MOD_NOREPEAT: u32 = 0x4000;
 
-const MAX_DISCOVERED_APPS: usize = 1600;
-const MAX_SCAN_DEPTH: usize = 9;
+const WIN_W: f32 = 680.0;
+const WIN_H_COMPACT: f32 = 88.0;
+const WIN_H_EXPANDED: f32 = 450.0;
+const WIN_TOP_RATIO: f32 = 0.22;
 
-const BG: Color32 = Color32::from_rgb(18, 20, 25);
-const SURFACE: Color32 = Color32::from_rgb(27, 30, 37);
-const SURFACE_RAISED: Color32 = Color32::from_rgb(35, 39, 48);
-const SURFACE_SELECTED: Color32 = Color32::from_rgb(43, 54, 72);
-const BORDER: Color32 = Color32::from_rgb(48, 53, 64);
-const TEXT: Color32 = Color32::from_rgb(239, 241, 245);
-const MUTED: Color32 = Color32::from_rgb(145, 153, 166);
-const ACCENT: Color32 = Color32::from_rgb(104, 169, 255);
-const ACCENT_DARK: Color32 = Color32::from_rgb(35, 67, 108);
-const SUCCESS: Color32 = Color32::from_rgb(125, 205, 155);
-const WARNING: Color32 = Color32::from_rgb(232, 184, 105);
+const ICON_PIXELS: usize = 48;
+const ICON_DISPLAY: f32 = 34.0;
+const ROW_HEIGHT: f32 = 50.0;
 
-#[derive(Clone)]
+const WINDOW_BG: Color32 = Color32::from_rgb(19, 20, 23);
+const SEARCH_BG: Color32 = Color32::from_rgb(31, 33, 38);
+const ROW_BG: Color32 = Color32::from_rgb(25, 27, 31);
+const ROW_HOVER: Color32 = Color32::from_rgb(34, 37, 43);
+const ROW_SELECTED: Color32 = Color32::from_rgb(43, 47, 55);
+const BORDER: Color32 = Color32::from_rgb(53, 57, 65);
+const TEXT: Color32 = Color32::from_rgb(238, 239, 242);
+const MUTED: Color32 = Color32::from_rgb(145, 150, 160);
+const ACCENT: Color32 = Color32::from_rgb(122, 169, 235);
+
+struct DiscoveredApp {
+    name: String,
+    launch_path: PathBuf,
+    icon_rgba: Option<Vec<u8>>,
+}
+
 struct AppEntry {
     name: String,
-    path: PathBuf,
+    launch_path: PathBuf,
+    icon_rgba: Option<Vec<u8>>,
+    texture: Option<egui::TextureHandle>,
 }
 
 enum HotkeyEvent {
@@ -64,218 +78,434 @@ enum HotkeyEvent {
 struct LatchApp {
     query: String,
     apps: Vec<AppEntry>,
+    filtered: Vec<usize>,
     selected: usize,
-    status: String,
+    last_query: String,
+
     hotkey_label: String,
     hotkey_receiver: Receiver<HotkeyEvent>,
-    focus_search: bool,
-    last_query: String,
-    filtered: Vec<usize>,
+    discovery_receiver: Receiver<Vec<DiscoveredApp>>,
+    discovery_loading: bool,
+
+    visible: bool,
+    request_focus: bool,
+    last_compact: bool,
 }
 
 impl LatchApp {
     fn new(ctx: egui::Context) -> Self {
-        let apps = discover_applications();
-        let (sender, receiver) = mpsc::channel();
-        start_hotkey_listener(ctx, sender);
+        let (hotkey_sender, hotkey_receiver) = mpsc::channel();
+        start_hotkey_listener(ctx.clone(), hotkey_sender);
 
-        let mut app = Self {
+        let (discovery_sender, discovery_receiver) = mpsc::channel();
+        start_discovery_worker(discovery_sender);
+
+        Self {
             query: String::new(),
-            apps,
-            selected: 0,
-            status: String::new(),
-            hotkey_label: "Registering shortcut…".to_owned(),
-            hotkey_receiver: receiver,
-            focus_search: true,
-            last_query: String::new(),
+            apps: Vec::new(),
             filtered: Vec::new(),
-        };
-        app.update_filter();
-        app.set_loaded_status();
-        app
+            selected: 0,
+            last_query: String::new(),
+
+            hotkey_label: "Registering shortcut…".to_owned(),
+            hotkey_receiver,
+            discovery_receiver,
+            discovery_loading: true,
+
+            visible: true,
+            request_focus: true,
+            last_compact: true,
+        }
     }
 
-    fn set_loaded_status(&mut self) {
-        self.status = format!("{} applications ready", self.apps.len());
+    fn process_background_events(&mut self, ctx: &egui::Context) {
+        while let Ok(event) = self.hotkey_receiver.try_recv() {
+            match event {
+                HotkeyEvent::Registered(label) => {
+                    self.hotkey_label = label;
+                }
+                HotkeyEvent::Unavailable(reason) => {
+                    self.hotkey_label = reason;
+                }
+                HotkeyEvent::Pressed => {
+                    if self.visible {
+                        self.hide(ctx);
+                    } else {
+                        self.show(ctx);
+                    }
+                }
+            }
+        }
+
+        if let Ok(discovered) = self.discovery_receiver.try_recv() {
+            self.apps = discovered
+                .into_iter()
+                .map(|app| AppEntry {
+                    name: app.name,
+                    launch_path: app.launch_path,
+                    icon_rgba: app.icon_rgba,
+                    texture: None,
+                })
+                .collect();
+
+            self.discovery_loading = false;
+            self.update_filter();
+            ctx.request_repaint();
+        }
+    }
+
+    fn show(&mut self, ctx: &egui::Context) {
+        self.visible = true;
+        self.query.clear();
+        self.last_query.clear();
+        self.filtered.clear();
+        self.selected = 0;
+        self.request_focus = true;
+        self.apply_compact_state(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+
+    fn hide(&mut self, ctx: &egui::Context) {
+        self.visible = false;
+        self.query.clear();
+        self.last_query.clear();
+        self.filtered.clear();
+        self.selected = 0;
+        self.apply_compact_state(ctx);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+
+    fn apply_compact_state(&mut self, ctx: &egui::Context) {
+        let compact = self.query.trim().is_empty();
+        if compact == self.last_compact {
+            return;
+        }
+
+        self.last_compact = compact;
+        let height = if compact {
+            WIN_H_COMPACT
+        } else {
+            WIN_H_EXPANDED
+        };
+
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(WIN_W, height)));
     }
 
     fn update_filter(&mut self) {
-        let normalized = self.query.trim().to_lowercase();
-        let terms: Vec<&str> = normalized.split_whitespace().collect();
+        let query = self.query.trim().to_lowercase();
+        self.filtered.clear();
 
-        let mut matches: Vec<(u8, usize)> = self
-            .apps
-            .iter()
-            .enumerate()
-            .filter_map(|(index, app)| {
-                let name = app.name.to_lowercase();
-                if !terms.iter().all(|term| name.contains(term)) {
-                    return None;
-                }
+        if !query.is_empty() {
+            let terms: Vec<&str> = query.split_whitespace().collect();
+            let mut matches: Vec<(u8, usize)> = self
+                .apps
+                .iter()
+                .enumerate()
+                .filter_map(|(index, app)| {
+                    let name = app.name.to_lowercase();
 
-                let score = if normalized.is_empty() || name == normalized {
-                    0
-                } else if name.starts_with(&normalized) {
-                    1
-                } else if name.contains(&normalized) {
-                    2
-                } else {
-                    3
-                };
+                    let score = if name == query {
+                        0
+                    } else if name.starts_with(&query) {
+                        1
+                    } else if name.contains(&query) {
+                        2
+                    } else if terms.iter().all(|term| name.contains(term)) {
+                        3
+                    } else {
+                        return None;
+                    };
 
-                Some((score, index))
-            })
-            .collect();
+                    Some((score, index))
+                })
+                .collect();
 
-        matches.sort_by(|(score_a, index_a), (score_b, index_b)| {
-            score_a.cmp(score_b).then_with(|| {
-                self.apps[*index_a]
-                    .name
-                    .to_lowercase()
-                    .cmp(&self.apps[*index_b].name.to_lowercase())
-            })
-        });
+            matches.sort_by(|(score_a, index_a), (score_b, index_b)| {
+                score_a.cmp(score_b).then_with(|| {
+                    self.apps[*index_a]
+                        .name
+                        .to_lowercase()
+                        .cmp(&self.apps[*index_b].name.to_lowercase())
+                })
+            });
 
-        self.filtered = matches
-            .into_iter()
-            .map(|(_, index)| index)
-            .collect();
-
-        if self.filtered.is_empty() {
-            self.selected = 0;
-        } else {
-            self.selected = self.selected.min(self.filtered.len() - 1);
+            self.filtered = matches.into_iter().map(|(_, index)| index).collect();
         }
 
+        self.selected = 0;
         self.last_query.clone_from(&self.query);
-    }
-
-    fn refresh(&mut self) {
-        self.apps = discover_applications();
-        self.update_filter();
-        self.status = format!("Refreshed · {} unique applications found", self.apps.len());
     }
 
     fn launch_selected(&mut self, ctx: &egui::Context) {
         let Some(&app_index) = self.filtered.get(self.selected) else {
-            self.status = "No matching application to launch".to_owned();
             return;
         };
 
-        let app = &self.apps[app_index];
-        match shell_open(&app.path) {
-            Ok(()) => {
-                self.status = format!("Launched {}", app.name);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            }
-            Err(code) => {
-                self.status = format!("Windows could not launch {} (ShellExecute: {})", app.name, code);
-            }
-        }
-    }
-
-    fn process_hotkey_events(&mut self, ctx: &egui::Context) {
-        while let Ok(event) = self.hotkey_receiver.try_recv() {
-            match event {
-                HotkeyEvent::Registered(label) => {
-                    self.hotkey_label = label.clone();
-                    self.status = format!("Global shortcut active: {label}");
-                }
-                HotkeyEvent::Unavailable(reason) => {
-                    self.hotkey_label = "Shortcut unavailable".to_owned();
-                    self.status = reason;
-                }
-                HotkeyEvent::Pressed => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.focus_search = true;
-                }
-            }
+        let path = self.apps[app_index].launch_path.clone();
+        match shell_open(&path) {
+            Ok(()) => self.hide(ctx),
+            Err(_) => {}
         }
     }
 
     fn apply_theme(ctx: &egui::Context) {
         ctx.set_theme(egui::Theme::Dark);
         let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
-        let visuals = &mut style.visuals;
 
-        *visuals = egui::Visuals::dark();
-        visuals.panel_fill = BG;
-        visuals.window_fill = SURFACE;
-        visuals.extreme_bg_color = Color32::from_rgb(13, 15, 19);
-        visuals.faint_bg_color = SURFACE;
-        visuals.override_text_color = Some(TEXT);
-        visuals.selection.bg_fill = ACCENT_DARK;
-        visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+        style.visuals = egui::Visuals::dark();
+        style.visuals.panel_fill = Color32::TRANSPARENT;
+        style.visuals.window_fill = WINDOW_BG;
+        style.visuals.extreme_bg_color = WINDOW_BG;
+        style.visuals.override_text_color = Some(TEXT);
+        style.visuals.selection.bg_fill = Color32::from_rgb(57, 73, 96);
+        style.visuals.selection.stroke = Stroke::new(1.0, ACCENT);
 
-        visuals.widgets.noninteractive.bg_fill = BG;
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, MUTED);
-        visuals.widgets.inactive.bg_fill = SURFACE;
-        visuals.widgets.inactive.weak_bg_fill = SURFACE;
-        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER);
-        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.hovered.bg_fill = SURFACE_RAISED;
-        visuals.widgets.hovered.weak_bg_fill = SURFACE_RAISED;
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT);
-        visuals.widgets.active.bg_fill = ACCENT_DARK;
-        visuals.widgets.active.weak_bg_fill = ACCENT_DARK;
-        visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
-        visuals.widgets.active.fg_stroke = Stroke::new(1.0, TEXT);
+        style.spacing.item_spacing = Vec2::new(8.0, 5.0);
+        style.spacing.button_padding = Vec2::new(8.0, 5.0);
 
-        style.spacing.item_spacing = Vec2::new(10.0, 8.0);
-        style.spacing.button_padding = Vec2::new(13.0, 8.0);
         ctx.set_style_of(egui::Theme::Dark, style);
+    }
+
+    fn render_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::Frame::new()
+            .fill(SEARCH_BG)
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(egui::CornerRadius::same(13))
+            .inner_margin(egui::Margin::symmetric(15, 9))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(26.0, 30.0), Sense::hover());
+                    draw_search_icon(ui.painter(), icon_rect.center());
+
+                    ui.add_space(7.0);
+
+                    let search = egui::TextEdit::singleline(&mut self.query)
+                        .frame(false)
+                        .margin(egui::Margin::ZERO)
+                        .font(FontId::proportional(18.0))
+                        .hint_text(RichText::new("Start typing…").color(MUTED))
+                        .desired_width(f32::INFINITY);
+
+                    let response = ui.add_sized(
+                        Vec2::new(ui.available_width() - 115.0, 34.0),
+                        search,
+                    );
+
+                    if self.request_focus {
+                        response.request_focus();
+                        self.request_focus = false;
+                    }
+
+                    if response.changed() || self.query != self.last_query {
+                        self.update_filter();
+                        self.apply_compact_state(ctx);
+                    }
+
+                    ui.add_space(8.0);
+                    ui.separator();
+                    ui.add_space(7.0);
+
+                    ui.label(
+                        RichText::new(self.hotkey_label.to_uppercase())
+                            .size(9.0)
+                            .color(MUTED),
+                    );
+                });
+            });
+    }
+
+    fn render_results(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) -> Option<usize> {
+        let mut launch_after_list = None;
+
+        ui.add_space(8.0);
+
+        egui::ScrollArea::vertical()
+            .id_salt("latch-command-results")
+            .auto_shrink([false, false])
+            .max_height(318.0)
+            .show(ui, |ui| {
+                if self.discovery_loading {
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("Indexing applications…").size(13.0).color(MUTED));
+                    return;
+                }
+
+                if self.filtered.is_empty() {
+                    ui.add_space(22.0);
+                    ui.label(RichText::new("No matching applications").size(13.0).color(MUTED));
+                    return;
+                }
+
+                for position in 0..self.filtered.len() {
+                    let app_index = self.filtered[position];
+                    let selected = self.selected == position;
+                    let width = ui.available_width();
+
+                    let (rect, response) = ui.allocate_exact_size(
+                        Vec2::new(width, ROW_HEIGHT),
+                        Sense::click(),
+                    );
+
+                    let fill = if selected {
+                        ROW_SELECTED
+                    } else if response.hovered() {
+                        ROW_HOVER
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+
+                    ui.painter().rect_filled(
+                        rect,
+                        egui::CornerRadius::same(8),
+                        fill,
+                    );
+
+                    if selected {
+                        let marker = egui::Rect::from_min_size(
+                            rect.min + Vec2::new(0.0, 10.0),
+                            Vec2::new(2.0, ROW_HEIGHT - 20.0),
+                        );
+                        ui.painter().rect_filled(
+                            marker,
+                            egui::CornerRadius::same(1),
+                            ACCENT,
+                        );
+                    }
+
+                    // Load the already-extracted Windows icon into egui only
+                    // when the result row is actually being displayed.
+                    if self.apps[app_index].texture.is_none() {
+                        if let Some(pixels) = self.apps[app_index].icon_rgba.as_ref() {
+                            if pixels.len() == ICON_PIXELS * ICON_PIXELS * 4 {
+                                let image = egui::ColorImage::from_rgba_unmultiplied(
+                                    [ICON_PIXELS, ICON_PIXELS],
+                                    pixels,
+                                );
+                                self.apps[app_index].texture = Some(ctx.load_texture(
+                                    format!("latch-app-icon-{app_index}"),
+                                    image,
+                                    egui::TextureOptions::LINEAR,
+                                ));
+                            }
+                        }
+                    }
+
+                    let icon_rect = egui::Rect::from_min_size(
+                        rect.min + Vec2::new(12.0, (ROW_HEIGHT - ICON_DISPLAY) / 2.0),
+                        Vec2::splat(ICON_DISPLAY),
+                    );
+
+                    if let Some(texture) = self.apps[app_index].texture.as_ref() {
+                        ui.painter().image(
+                            texture.id(),
+                            icon_rect,
+                            egui::Rect::from_min_max(
+                                egui::Pos2::ZERO,
+                                egui::Pos2::new(1.0, 1.0),
+                            ),
+                            Color32::WHITE,
+                        );
+                    } else {
+                        draw_generic_app_icon(ui.painter(), icon_rect);
+                    }
+
+                    let name = self.apps[app_index].name.clone();
+                    ui.painter().text(
+                        rect.min + Vec2::new(58.0, ROW_HEIGHT / 2.0),
+                        Align2::LEFT_CENTER,
+                        name,
+                        FontId::proportional(14.5),
+                        if selected { Color32::WHITE } else { TEXT },
+                    );
+
+                    if selected {
+                        ui.painter().text(
+                            rect.right_top() + Vec2::new(-18.0, ROW_HEIGHT / 2.0),
+                            Align2::RIGHT_CENTER,
+                            "↵",
+                            FontId::proportional(15.0),
+                            MUTED,
+                        );
+                    }
+
+                    if response.clicked() {
+                        self.selected = position;
+                    }
+
+                    if response.double_clicked() {
+                        launch_after_list = Some(position);
+                    }
+
+                    ui.add_space(2.0);
+                }
+            });
+
+        launch_after_list
+    }
+
+    fn render_footer(&self, ui: &mut egui::Ui) {
+        ui.add_space(5.0);
+        ui.horizontal(|ui| {
+            footer_hint(ui, "↑ ↓", "Navigate");
+            footer_hint(ui, "↵", "Open");
+            footer_hint(ui, "ESC", "Close");
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| {
+                    if !self.discovery_loading {
+                        ui.label(
+                            RichText::new(format!("{} apps", self.apps.len()))
+                                .size(9.0)
+                                .color(MUTED),
+                        );
+                    }
+                },
+            );
+        });
     }
 }
 
 impl eframe::App for LatchApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // eframe invokes logic while the viewport is hidden as well, allowing
-        // the global hotkey to restore the launcher from its hidden state.
-        self.process_hotkey_events(ctx);
+        self.process_background_events(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.process_hotkey_events(&ctx);
+        self.process_background_events(&ctx);
 
-        let (enter, down, up, escape, ctrl_q) = ctx.input(|input| {
+        let (down, up, enter, escape, ctrl_q) = ctx.input_mut(|input| {
             (
-                input.key_pressed(Key::Enter),
-                input.key_pressed(Key::ArrowDown),
-                input.key_pressed(Key::ArrowUp),
-                input.key_pressed(Key::Escape),
+                input.consume_key(egui::Modifiers::NONE, Key::ArrowDown),
+                input.consume_key(egui::Modifiers::NONE, Key::ArrowUp),
+                input.consume_key(egui::Modifiers::NONE, Key::Enter),
+                input.consume_key(egui::Modifiers::NONE, Key::Escape),
                 input.modifiers.ctrl && input.key_pressed(Key::Q),
             )
         });
 
+        if escape {
+            self.hide(&ctx);
+            return;
+        }
+
         if ctrl_q {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
         }
 
-        if escape {
-            if !self.query.is_empty() {
-                self.query.clear();
-                self.update_filter();
-                self.focus_search = true;
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        if !self.filtered.is_empty() {
+            if down {
+                self.selected = (self.selected + 1).min(self.filtered.len() - 1);
             }
-        }
-
-        if down && !self.filtered.is_empty() {
-            self.selected = (self.selected + 1).min(self.filtered.len() - 1);
-        }
-        if up && !self.filtered.is_empty() {
-            self.selected = self.selected.saturating_sub(1);
-        }
-        if enter {
-            self.launch_selected(&ctx);
-        }
-
-        if self.query != self.last_query {
-            self.update_filter();
+            if up {
+                self.selected = self.selected.saturating_sub(1);
+            }
+            self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
+        } else {
+            self.selected = 0;
         }
 
         Self::apply_theme(&ctx);
@@ -283,364 +513,150 @@ impl eframe::App for LatchApp {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
-                    .fill(BG)
-                    .inner_margin(egui::Margin::same(22)),
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("◈")
-                            .size(29.0)
-                            .color(ACCENT)
-                            .strong(),
-                    );
-
-                    ui.vertical(|ui| {
-                        ui.label(RichText::new("LATCH").size(22.0).strong().color(TEXT));
-                        ui.label(
-                            RichText::new("COMMAND EVERYTHING")
-                                .size(9.5)
-                                .strong()
-                                .color(MUTED),
-                        );
-                    });
-
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new(APP_VERSION)
-                                    .size(11.0)
-                                    .color(MUTED),
-                            );
-                            ui.label(
-                                RichText::new("WINDOWS")
-                                    .size(9.0)
-                                    .strong()
-                                    .color(ACCENT),
-                            );
-                        },
-                    );
-                });
-
-                ui.add_space(22.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("SEARCH")
-                            .size(10.0)
-                            .strong()
-                            .color(MUTED),
-                    );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new(format!("{} RESULTS", self.filtered.len()))
-                                    .size(10.0)
-                                    .strong()
-                                    .color(MUTED),
-                            );
-                        },
-                    );
-                });
-
-                ui.add_space(7.0);
-
-                let search = egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Search applications…")
-                    .desired_width(f32::INFINITY)
-                    .font(egui::TextStyle::Body)
-                    .margin(Vec2::new(13.0, 12.0));
-
-                let search_response = ui.add_sized(
-                    Vec2::new(ui.available_width(), 48.0),
-                    search,
-                );
-
-                if self.focus_search {
-                    search_response.request_focus();
-                    self.focus_search = false;
-                }
-
-                ui.add_space(14.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(if self.query.trim().is_empty() {
-                            "APPLICATIONS"
-                        } else {
-                            "MATCHING APPLICATIONS"
-                        })
-                        .size(10.0)
-                        .strong()
-                        .color(MUTED),
-                    );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.label(
-                                RichText::new("START MENU  ·  DESKTOP")
-                                    .size(9.0)
-                                    .color(MUTED),
-                            );
-                        },
-                    );
-                });
-
-                ui.add_space(7.0);
-
-                let list_height = (ui.available_height() - 105.0).max(130.0);
-                // Defer double-click launches until the results iterator releases
-                // its immutable borrows of the application catalogue.
-                let mut launch_after_list: Option<usize> = None;
-
                 egui::Frame::new()
-                    .fill(SURFACE)
+                    .fill(WINDOW_BG)
                     .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(egui::Margin::same(7))
+                    .corner_radius(egui::CornerRadius::same(14))
+                    .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
-                            .id_salt("latch-app-results")
-                            .auto_shrink([false, false])
-                            .max_height(list_height)
-                            .show(ui, |ui| {
-                                if self.filtered.is_empty() {
-                                    ui.add_space(28.0);
-                                    ui.vertical_centered(|ui| {
-                                        ui.label(
-                                            RichText::new("No applications found")
-                                                .size(15.0)
-                                                .strong()
-                                                .color(TEXT),
-                                        );
-                                        ui.label(
-                                            RichText::new("Try another search term or refresh the app index.")
-                                                .size(11.0)
-                                                .color(MUTED),
-                                        );
-                                    });
-                                    ui.add_space(28.0);
-                                } else {
-                                    for (position, &app_index) in self.filtered.iter().enumerate() {
-                                        let app = &self.apps[app_index];
-                                        let selected = self.selected == position;
-                                        let width = ui.available_width();
-                                        let (rect, response) = ui.allocate_exact_size(
-                                            Vec2::new(width, 55.0),
-                                            Sense::click(),
-                                        );
+                        self.render_search(ui, &ctx);
 
-                                        let fill = if selected {
-                                            SURFACE_SELECTED
-                                        } else if response.hovered() {
-                                            SURFACE_RAISED
-                                        } else {
-                                            SURFACE
-                                        };
-
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            egui::CornerRadius::same(8),
-                                            fill,
-                                        );
-
-                                        let icon_rect = egui::Rect::from_min_size(
-                                            rect.min + Vec2::new(10.0, 9.0),
-                                            Vec2::new(36.0, 36.0),
-                                        );
-                                        ui.painter().rect_filled(
-                                            icon_rect,
-                                            egui::CornerRadius::same(7),
-                                            if selected { ACCENT_DARK } else { SURFACE_RAISED },
-                                        );
-
-                                        let glyph = app
-                                            .name
-                                            .chars()
-                                            .next()
-                                            .unwrap_or('•')
-                                            .to_uppercase()
-                                            .to_string();
-
-                                        ui.painter().text(
-                                            icon_rect.center(),
-                                            Align2::CENTER_CENTER,
-                                            glyph,
-                                            FontId::proportional(16.0),
-                                            if selected { Color32::WHITE } else { ACCENT },
-                                        );
-
-                                        let name_position = rect.min + Vec2::new(58.0, 18.0);
-                                        let path_position = rect.min + Vec2::new(58.0, 38.0);
-                                        ui.painter().text(
-                                            name_position,
-                                            Align2::LEFT_CENTER,
-                                            &app.name,
-                                            FontId::proportional(13.5),
-                                            if selected { Color32::WHITE } else { TEXT },
-                                        );
-                                        ui.painter().text(
-                                            path_position,
-                                            Align2::LEFT_CENTER,
-                                            compact_path(&app.path),
-                                            FontId::proportional(10.0),
-                                            MUTED,
-                                        );
-
-                                        if selected {
-                                            ui.painter().rect_stroke(
-                                                rect,
-                                                egui::CornerRadius::same(8),
-                                                Stroke::new(1.0, ACCENT_DARK),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                        }
-
-                                        if response.clicked() {
-                                            self.selected = position;
-                                            self.focus_search = false;
-                                        }
-
-                                        if response.double_clicked() {
-                                            launch_after_list = Some(position);
-                                        }
-
-                                        ui.add_space(4.0);
-                                    }
-                                }
-                            });
-                    });
-
-                // The list and app-entry borrows are now out of scope, so it is
-                // safe to mutably update LatchApp and launch the selected entry.
-                if let Some(position) = launch_after_list {
-                    self.selected = position;
-                    self.launch_selected(&ctx);
-                }
-
-                ui.add_space(12.0);
-
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(&self.status)
-                            .size(10.5)
-                            .color(if self.hotkey_label == "Shortcut unavailable" {
-                                WARNING
-                            } else {
-                                MUTED
-                            }),
-                    );
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            if ui
-                                .add_sized(
-                                    Vec2::new(94.0, 34.0),
-                                    egui::Button::new("Quit")
-                                        .fill(SURFACE)
-                                        .stroke(Stroke::new(1.0, BORDER)),
-                                )
-                                .clicked()
-                            {
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                            }
-
-                            if ui
-                                .add_sized(
-                                    Vec2::new(116.0, 34.0),
-                                    egui::Button::new("Refresh")
-                                        .fill(SURFACE)
-                                        .stroke(Stroke::new(1.0, BORDER)),
-                                )
-                                .clicked()
-                            {
-                                self.refresh();
-                            }
-
-                            if ui
-                                .add_sized(
-                                    Vec2::new(112.0, 34.0),
-                                    egui::Button::new(
-                                        RichText::new("Launch").strong().color(Color32::from_rgb(12, 18, 27)),
-                                    )
-                                    .fill(ACCENT),
-                                )
-                                .clicked()
-                            {
+                        if !self.query.trim().is_empty() {
+                            if let Some(position) = self.render_results(ui, &ctx) {
+                                self.selected = position;
                                 self.launch_selected(&ctx);
                             }
-                        },
-                    );
-                });
-
-                ui.add_space(10.0);
-
-                egui::Frame::new()
-                    .fill(SURFACE)
-                    .inner_margin(egui::Margin::symmetric(11, 8))
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            hint(ui, "↑ ↓", "Navigate");
-                            hint(ui, "ENTER", "Launch");
-                            hint(ui, "ESC", "Clear / Hide");
-                            hint(ui, "CTRL Q", "Quit");
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.label(
-                                        RichText::new(&self.hotkey_label)
-                                            .size(9.5)
-                                            .color(if self.hotkey_label == "Shortcut unavailable" {
-                                                WARNING
-                                            } else {
-                                                SUCCESS
-                                            }),
-                                    );
-                                },
-                            );
-                        });
+                            self.render_footer(ui);
+                        }
                     });
             });
 
-        ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        // The search widget may have changed the query during this frame.
+        self.apply_compact_state(&ctx);
+
+        if enter && !self.filtered.is_empty() {
+            self.launch_selected(&ctx);
+        }
+
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
 }
 
-fn hint(ui: &mut egui::Ui, key: &str, description: &str) {
+fn footer_hint(ui: &mut egui::Ui, key: &str, description: &str) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(key)
-                .size(9.0)
-                .strong()
-                .color(ACCENT),
-        );
-        ui.label(
-            RichText::new(description)
-                .size(9.0)
-                .color(MUTED),
-        );
+        ui.label(RichText::new(key).size(9.0).strong().color(ACCENT));
+        ui.label(RichText::new(description).size(9.0).color(MUTED));
     });
+    ui.add_space(10.0);
 }
 
-pub fn run() {
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(format!("LATCH {APP_VERSION}"))
-            .with_inner_size([760.0, 650.0])
-            .with_min_inner_size([620.0, 540.0]),
-        ..Default::default()
-    };
+fn draw_search_icon(painter: &egui::Painter, center: egui::Pos2) {
+    painter.circle_stroke(
+        center + Vec2::new(-2.0, -2.0),
+        7.0,
+        Stroke::new(1.8, MUTED),
+    );
+    painter.line_segment(
+        [center + Vec2::new(3.0, 3.0), center + Vec2::new(9.0, 9.0)],
+        Stroke::new(1.8, MUTED),
+    );
+}
 
-    if let Err(error) = eframe::run_native(
-        &format!("LATCH {APP_VERSION}"),
-        options,
-        Box::new(|creation_context| {
-            Ok(Box::new(LatchApp::new(creation_context.egui_ctx.clone())))
-        }),
-    ) {
-        eprintln!("LATCH could not start: {error}");
+fn draw_generic_app_icon(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(
+        rect,
+        egui::CornerRadius::same(7),
+        Color32::from_rgb(39, 42, 48),
+    );
+
+    let inner = rect.shrink(9.0);
+    painter.rect_stroke(
+        inner,
+        egui::CornerRadius::same(2),
+        Stroke::new(1.2, MUTED),
+        egui::StrokeKind::Inside,
+    );
+
+    painter.line_segment(
+        [
+            inner.left_top() + Vec2::new(0.0, 5.0),
+            inner.right_top() + Vec2::new(0.0, 5.0),
+        ],
+        Stroke::new(1.0, MUTED),
+    );
+}
+
+fn launcher_position() -> egui::Pos2 {
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) as f32 };
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) as f32 };
+
+    egui::Pos2::new(
+        ((screen_w - WIN_W) / 2.0).max(0.0),
+        (screen_h * WIN_TOP_RATIO).max(100.0),
+    )
+}
+
+fn start_discovery_worker(sender: Sender<Vec<DiscoveredApp>>) {
+    let _ = thread::Builder::new()
+        .name("latch-app-discovery".to_owned())
+        .spawn(move || {
+            let apps = discover_applications();
+            let _ = sender.send(apps);
+        });
+}
+
+fn discover_applications() -> Vec<DiscoveredApp> {
+    let gatherer = Gatherer::new()
+        .with_desktop(Priority(1.0))
+        .with_start_menu(Priority(1.5))
+        .with_windows_apps(Priority(2.0));
+
+    let mut apps = Vec::new();
+    let mut seen_names = HashSet::new();
+
+    for result in gatherer.scan() {
+        let Ok(weighted) = result else {
+            continue;
+        };
+
+        let entry = &weighted.entry;
+        let name = entry.display_name().trim().to_owned();
+        if name.is_empty() {
+            continue;
+        }
+
+        let key = name.to_lowercase();
+        if !seen_names.insert(key) {
+            continue;
+        }
+
+        // A shortcut should be handed back to the Windows shell as a
+        // shortcut, not replaced by the resolved EXE path.
+        let launch_path = entry
+            .link_path()
+            .unwrap_or_else(|| entry.path())
+            .to_path_buf();
+
+        // Shell icon extraction is deliberately performed on this worker,
+        // never during the UI frame.
+        let icon_rgba = entry
+            .icon()
+            .ok()
+            .and_then(|icon| icon.extract_icon_at(IconSize::ExtraLarge));
+
+        apps.push(DiscoveredApp {
+            name,
+            launch_path,
+            icon_rgba,
+        });
     }
+
+    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps
 }
 
 fn start_hotkey_listener(ctx: egui::Context, sender: Sender<HotkeyEvent>) {
@@ -668,12 +684,12 @@ fn start_hotkey_listener(ctx: egui::Context, sender: Sender<HotkeyEvent>) {
                 let _ = sender.send(HotkeyEvent::Registered(label.to_owned()));
             } else {
                 let _ = sender.send(HotkeyEvent::Unavailable(format!(
-                    "Could not register a global shortcut (Windows error {}). Use the window normally.",
-                    last_error
+                    "Global shortcut unavailable ({last_error})"
                 )));
                 ctx.request_repaint();
                 return;
             }
+
             ctx.request_repaint();
 
             let mut message: MSG = std::mem::zeroed();
@@ -696,134 +712,6 @@ fn start_hotkey_listener(ctx: egui::Context, sender: Sender<HotkeyEvent>) {
         });
 }
 
-fn discover_applications() -> Vec<AppEntry> {
-    let mut roots = Vec::new();
-
-    if let Some(appdata) = env::var_os("APPDATA") {
-        roots.push(
-            PathBuf::from(appdata)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs"),
-        );
-    }
-
-    if let Some(program_data) = env::var_os("PROGRAMDATA") {
-        roots.push(
-            PathBuf::from(program_data)
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs"),
-        );
-    }
-
-    if let Some(profile) = env::var_os("USERPROFILE") {
-        roots.push(PathBuf::from(profile).join("Desktop"));
-    }
-
-    if let Some(public) = env::var_os("PUBLIC") {
-        roots.push(PathBuf::from(public).join("Desktop"));
-    }
-
-    let mut unique: HashMap<String, AppEntry> = HashMap::new();
-
-    for root in roots {
-        walk_directory(&root, 0, &mut unique);
-        if unique.len() >= MAX_DISCOVERED_APPS {
-            break;
-        }
-    }
-
-    let mut apps: Vec<AppEntry> = unique.into_values().collect();
-    apps.sort_by(|left, right| {
-        left.name
-            .to_lowercase()
-            .cmp(&right.name.to_lowercase())
-    });
-    apps
-}
-
-fn walk_directory(
-    directory: &Path,
-    depth: usize,
-    apps: &mut HashMap<String, AppEntry>,
-) {
-    if depth > MAX_SCAN_DEPTH || apps.len() >= MAX_DISCOVERED_APPS {
-        return;
-    }
-
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        if apps.len() >= MAX_DISCOVERED_APPS {
-            break;
-        }
-
-        let path = entry.path();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-
-        if file_type.is_dir() {
-            walk_directory(&path, depth + 1, apps);
-            continue;
-        }
-
-        if !file_type.is_file() {
-            continue;
-        }
-
-        let extension = path
-            .extension()
-            .and_then(|value| value.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-
-        if extension != "lnk" && extension != "exe" && extension != "url" {
-            continue;
-        }
-
-        let Some(stem) = path.file_stem() else {
-            continue;
-        };
-
-        let name = stem.to_string_lossy().trim().to_owned();
-        if name.is_empty() {
-            continue;
-        }
-
-        let lowered_name = name.to_lowercase();
-        if lowered_name.starts_with("uninstall")
-            || lowered_name.starts_with("unins")
-            || lowered_name.contains("uninstaller")
-        {
-            continue;
-        }
-
-        // Dedupe by visible application name, not shortcut filename/path.
-        // User Start Menu entries are visited first and therefore take priority.
-        let key = lowered_name;
-        apps.entry(key).or_insert(AppEntry { name, path });
-    }
-}
-
-fn compact_path(path: &Path) -> String {
-    let full = path.to_string_lossy();
-    let text = full.replace("\\", "/");
-    const LIMIT: usize = 86;
-
-    if text.chars().count() <= LIMIT {
-        text
-    } else {
-        let tail: String = text.chars().rev().take(LIMIT - 3).collect();
-        format!("…{}", tail.chars().rev().collect::<String>())
-    }
-}
-
 fn shell_open(path: &Path) -> Result<(), isize> {
     let operation: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
     let target: Vec<u16> = path
@@ -833,12 +721,12 @@ fn shell_open(path: &Path) -> Result<(), isize> {
         .collect();
 
     unsafe {
-        let result = ShellExecuteW(
+        let result = windows_sys::Win32::UI::Shell::ShellExecuteW(
             null_mut(),
             operation.as_ptr(),
             target.as_ptr(),
-            null(),
-            null(),
+            std::ptr::null(),
+            std::ptr::null(),
             1,
         ) as isize;
 
@@ -847,5 +735,30 @@ fn shell_open(path: &Path) -> Result<(), isize> {
         } else {
             Err(result)
         }
+    }
+}
+
+pub fn run() {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(format!("LATCH {APP_VERSION}"))
+            .with_inner_size([WIN_W, WIN_H_COMPACT])
+            .with_min_inner_size([WIN_W, WIN_H_COMPACT])
+            .with_max_inner_size([WIN_W, WIN_H_EXPANDED])
+            .with_position(launcher_position())
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_transparent(true)
+            .with_always_on_top()
+            .with_taskbar(false),
+        ..Default::default()
+    };
+
+    if let Err(error) = eframe::run_native(
+        &format!("LATCH {APP_VERSION}"),
+        options,
+        Box::new(|_creation_context| Ok(Box::new(LatchApp::new(_creation_context.egui_ctx.clone())))),
+    ) {
+        eprintln!("LATCH could not start: {error}");
     }
 }
