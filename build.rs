@@ -9,11 +9,11 @@ fn main() {
 
 #[cfg(windows)]
 fn build_windows_icon() {
-    use image::{imageops::FilterType, ImageBuffer, ImageEncoder, Rgba, RgbaImage};
+    use image::{imageops::FilterType, ImageBuffer, ImageEncoder};
 
     const SIZE: u32 = 256;
 
-    let mut canvas = ImageBuffer::from_pixel(SIZE, SIZE, Rgba([0, 0, 0, 0]));
+    let mut canvas = ImageBuffer::from_pixel(SIZE, SIZE, image::Rgba([0, 0, 0, 0]));
 
     // Rounded, opaque navy tile with a restrained violet edge.
     for y in 0..SIZE {
@@ -27,7 +27,7 @@ fn build_windows_icon() {
                 } else {
                     lerp_rgb([151, 120, 235], [73, 61, 135], t)
                 };
-                canvas.put_pixel(x, y, Rgba([color[0], color[1], color[2], 255]));
+                canvas.put_pixel(x, y, image::Rgba([color[0], color[1], color[2], 255]));
             }
         }
     }
@@ -113,7 +113,7 @@ fn lerp_rgb(from: [u8; 3], to: [u8; 3], t: f32) -> [u8; 3] {
 }
 
 fn fill_diamond(
-    image: &mut RgbaImage,
+    image: &mut image::RgbaImage,
     points: [(f32, f32); 4],
     top: [u8; 3],
     bottom: [u8; 3],
