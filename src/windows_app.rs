@@ -1,4 +1,4 @@
-//! LATCH 0.0.0.11 — a compact, software-rendered Windows command palette.
+//! LATCH 0.0.0.12 — a compact, software-rendered Windows command palette.
 //!
 //! Iced + TinySkia provides a real widget/layout/text system without enabling
 //! the WGPU renderer. Application discovery, shell icon extraction, launching
@@ -15,6 +15,7 @@ use std::{
 };
 
 use iced::{
+    animation::{Animation, Easing},
     alignment,
     border::Border,
     event,
@@ -34,7 +35,7 @@ use windows_sys::Win32::{
 use wintheon::file::{FileIcon, IconSize, Priority};
 use wintheon::gather::Gatherer;
 
-const APP_VERSION: &str = "0.0.0.11";
+const APP_VERSION: &str = "0.0.0.12";
 const HOTKEY_ID: i32 = 0x4C41;
 const VK_SPACE: u32 = 0x20;
 const MOD_ALT: u32 = 0x0001;
@@ -45,22 +46,122 @@ const MOD_NOREPEAT: u32 = 0x4000;
 const SEARCH_INPUT_ID: &str = "latch-search-input";
 const WINDOW_WIDTH: f32 = 680.0;
 const BASE_HEIGHT: f32 = 76.0;
-const RESULT_HEIGHT: f32 = 44.0;
-const MAX_VISIBLE_RESULTS: usize = 5;
-const WINDOW_MAX_HEIGHT: f32 = 340.0;
 const ICON_SIZE: u32 = 48;
 
-const BG: Color = Color::from_rgb(0.055, 0.063, 0.078);
-const SURFACE: Color = Color::from_rgb(0.090, 0.102, 0.122);
-const SURFACE_HOVER: Color = Color::from_rgb(0.112, 0.129, 0.157);
-const SURFACE_SELECTED: Color = Color::from_rgb(0.145, 0.176, 0.224);
-const BORDER: Color = Color::from_rgb(0.190, 0.216, 0.255);
-const BORDER_FOCUS: Color = Color::from_rgb(0.310, 0.420, 0.570);
-const TEXT: Color = Color::from_rgb(0.925, 0.941, 0.965);
-const MUTED: Color = Color::from_rgb(0.545, 0.592, 0.659);
-const ACCENT: Color = Color::from_rgb(0.510, 0.690, 0.930);
-const TRANSPARENT: Color = Color::from_rgba(0.0, 0.0, 0.0, 0.0);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThemePreset { Graphite, Oled, Nord, Dracula, FluentLight, WarmSlate }
+impl ThemePreset {
+    const ALL: [Self; 6] = [Self::Graphite, Self::Oled, Self::Nord, Self::Dracula, Self::FluentLight, Self::WarmSlate];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Graphite => "Graphite", Self::Oled => "OLED", Self::Nord => "Nord",
+            Self::Dracula => "Dracula", Self::FluentLight => "Fluent Light", Self::WarmSlate => "Warm Slate",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Graphite => "graphite", Self::Oled => "oled", Self::Nord => "nord",
+            Self::Dracula => "dracula", Self::FluentLight => "fluent-light", Self::WarmSlate => "warm-slate",
+        }
+    }
+    fn parse(value: &str) -> Option<Self> { Self::ALL.into_iter().find(|theme| theme.key() == value) }
+    fn palette(self) -> Palette {
+        match self {
+            Self::Graphite => Palette {
+                background: Color::from_rgb(0.055, 0.063, 0.078), surface: Color::from_rgb(0.090, 0.102, 0.122),
+                hover: Color::from_rgb(0.112, 0.129, 0.157), selected: Color::from_rgb(0.145, 0.176, 0.224),
+                border: Color::from_rgb(0.190, 0.216, 0.255), focus: Color::from_rgb(0.310, 0.420, 0.570),
+                text: Color::from_rgb(0.925, 0.941, 0.965), muted: Color::from_rgb(0.545, 0.592, 0.659),
+                accent: Color::from_rgb(0.510, 0.690, 0.930),
+            },
+            Self::Oled => Palette {
+                background: Color::from_rgb(0.012, 0.014, 0.018), surface: Color::from_rgb(0.045, 0.050, 0.061),
+                hover: Color::from_rgb(0.075, 0.082, 0.098), selected: Color::from_rgb(0.105, 0.145, 0.205),
+                border: Color::from_rgb(0.145, 0.157, 0.180), focus: Color::from_rgb(0.310, 0.465, 0.690),
+                text: Color::from_rgb(0.955, 0.965, 0.980), muted: Color::from_rgb(0.560, 0.590, 0.640),
+                accent: Color::from_rgb(0.365, 0.650, 1.000),
+            },
+            Self::Nord => Palette {
+                background: Color::from_rgb(0.180, 0.204, 0.251), surface: Color::from_rgb(0.220, 0.247, 0.298),
+                hover: Color::from_rgb(0.255, 0.290, 0.345), selected: Color::from_rgb(0.290, 0.365, 0.455),
+                border: Color::from_rgb(0.310, 0.345, 0.400), focus: Color::from_rgb(0.510, 0.635, 0.760),
+                text: Color::from_rgb(0.925, 0.937, 0.953), muted: Color::from_rgb(0.680, 0.725, 0.780),
+                accent: Color::from_rgb(0.560, 0.725, 0.835),
+            },
+            Self::Dracula => Palette {
+                background: Color::from_rgb(0.125, 0.122, 0.165), surface: Color::from_rgb(0.165, 0.157, 0.216),
+                hover: Color::from_rgb(0.220, 0.204, 0.278), selected: Color::from_rgb(0.300, 0.245, 0.380),
+                border: Color::from_rgb(0.300, 0.275, 0.380), focus: Color::from_rgb(0.610, 0.510, 0.820),
+                text: Color::from_rgb(0.945, 0.930, 0.970), muted: Color::from_rgb(0.690, 0.665, 0.770),
+                accent: Color::from_rgb(0.740, 0.630, 0.980),
+            },
+            Self::FluentLight => Palette {
+                background: Color::from_rgb(0.925, 0.937, 0.953), surface: Color::from_rgb(0.985, 0.989, 0.996),
+                hover: Color::from_rgb(0.895, 0.916, 0.945), selected: Color::from_rgb(0.820, 0.875, 0.955),
+                border: Color::from_rgb(0.805, 0.835, 0.880), focus: Color::from_rgb(0.250, 0.465, 0.760),
+                text: Color::from_rgb(0.105, 0.130, 0.175), muted: Color::from_rgb(0.365, 0.410, 0.475),
+                accent: Color::from_rgb(0.160, 0.395, 0.760),
+            },
+            Self::WarmSlate => Palette {
+                background: Color::from_rgb(0.145, 0.133, 0.125), surface: Color::from_rgb(0.205, 0.188, 0.169),
+                hover: Color::from_rgb(0.250, 0.227, 0.202), selected: Color::from_rgb(0.330, 0.275, 0.235),
+                border: Color::from_rgb(0.340, 0.305, 0.270), focus: Color::from_rgb(0.680, 0.510, 0.350),
+                text: Color::from_rgb(0.960, 0.935, 0.895), muted: Color::from_rgb(0.735, 0.685, 0.620),
+                accent: Color::from_rgb(0.850, 0.650, 0.430),
+            },
+        }
+    }
+}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LayoutStyle { Compact, Standard, Expanded, Spotlight }
+impl LayoutStyle {
+    const ALL: [Self; 4] = [Self::Compact, Self::Standard, Self::Expanded, Self::Spotlight];
+    fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact", Self::Standard => "Standard", Self::Expanded => "Expanded", Self::Spotlight => "Spotlight",
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Self::Compact => "compact", Self::Standard => "standard", Self::Expanded => "expanded", Self::Spotlight => "spotlight",
+        }
+    }
+    fn parse(value: &str) -> Option<Self> { Self::ALL.into_iter().find(|style| style.key() == value) }
+    fn spec(self) -> LayoutSpec {
+        match self {
+            Self::Compact => LayoutSpec { width: 600.0, base_height: 70.0, row_height: 40.0, max_results: 4, icon_size: 22.0, text_size: 14.0, search_size: 18.0, row_padding: [5, 9], gap: 7.0 },
+            Self::Standard => LayoutSpec { width: 680.0, base_height: 76.0, row_height: 44.0, max_results: 5, icon_size: 26.0, text_size: 15.0, search_size: 19.0, row_padding: [6, 10], gap: 9.0 },
+            Self::Expanded => LayoutSpec { width: 780.0, base_height: 80.0, row_height: 48.0, max_results: 7, icon_size: 30.0, text_size: 15.5, search_size: 20.0, row_padding: [7, 12], gap: 10.0 },
+            Self::Spotlight => LayoutSpec { width: 840.0, base_height: 88.0, row_height: 60.0, max_results: 4, icon_size: 40.0, text_size: 17.0, search_size: 22.0, row_padding: [10, 15], gap: 12.0 },
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct LayoutSpec {
+    width: f32, base_height: f32, row_height: f32, max_results: usize,
+    icon_size: f32, text_size: f32, search_size: f32, row_padding: [u16; 2], gap: f32,
+}
+#[derive(Clone, Copy)]
+struct Palette {
+    background: Color, surface: Color, hover: Color, selected: Color,
+    border: Color, focus: Color, text: Color, muted: Color, accent: Color,
+}
+impl Palette {
+    fn mix(self, other: Self, factor: f32) -> Self {
+        Self {
+            background: self.background.mix(other.background, factor),
+            surface: self.surface.mix(other.surface, factor),
+            hover: self.hover.mix(other.hover, factor),
+            selected: self.selected.mix(other.selected, factor),
+            border: self.border.mix(other.border, factor),
+            focus: self.focus.mix(other.focus, factor),
+            text: self.text.mix(other.text, factor),
+            muted: self.muted.mix(other.muted, factor),
+            accent: self.accent.mix(other.accent, factor),
+        }
+    }
+}
 const UI_FONT: Font = Font::with_name("Segoe UI");
 
 #[derive(Clone)]
@@ -98,6 +199,10 @@ enum Message {
     LaunchSelected,
     Launch(usize),
     Hotkey,
+    ToggleSettings,
+    SetTheme(ThemePreset),
+    SetLayout(LayoutStyle),
+    AnimationFrame(Instant),
     DragWindow,
     WindowId(Option<window::Id>),
     WindowFocused(window::Id, bool),
@@ -120,6 +225,15 @@ struct Latch {
     window_focused: bool,
     window_id: Option<window::Id>,
     pending_position: Option<(Point, Instant)>,
+    theme: ThemePreset,
+    previous_theme: ThemePreset,
+    layout: LayoutStyle,
+    settings_open: bool,
+    theme_animation: Animation<f32>,
+    selection_animation: Animation<f32>,
+    settings_animation: Animation<f32>,
+    results_animation: Animation<f32>,
+    animation_time: Instant,
 }
 
 impl Latch {
@@ -129,19 +243,18 @@ impl Latch {
         let (hotkey_tx, hotkey_rx) = mpsc::channel();
         start_hotkey_listener(hotkey_tx);
 
+        let (theme, layout) = load_preferences();
+        let now = Instant::now();
         let state = Self {
-            query: String::new(),
-            apps: Vec::new(),
-            filtered: Vec::new(),
-            selected: 0,
-            indexing: true,
-            discovery_rx,
-            icon_request_tx,
-            icon_result_rx,
-            hotkey_rx,
-            window_focused: true,
-            window_id: None,
-            pending_position: None,
+            query: String::new(), apps: Vec::new(), filtered: Vec::new(), selected: 0,
+            indexing: true, discovery_rx, icon_request_tx, icon_result_rx, hotkey_rx,
+            window_focused: true, window_id: None, pending_position: None,
+            theme, previous_theme: theme, layout, settings_open: false,
+            theme_animation: Animation::new(1.0).duration(Duration::from_millis(220)).easing(Easing::EaseOutCubic),
+            selection_animation: Animation::new(0.0).duration(Duration::from_millis(150)).easing(Easing::EaseOutCubic),
+            settings_animation: Animation::new(0.0).duration(Duration::from_millis(190)).easing(Easing::EaseOutCubic),
+            results_animation: Animation::new(0.0).duration(Duration::from_millis(170)).easing(Easing::EaseOutCubic),
+            animation_time: now,
         };
 
         let focus = Task::batch([
@@ -152,10 +265,20 @@ impl Latch {
         (state, focus)
     }
 
+    fn animations_running(&self) -> bool {
+        let now = Instant::now();
+        self.theme_animation.is_animating(now) || self.selection_animation.is_animating(now)
+            || self.settings_animation.is_animating(now) || self.results_animation.is_animating(now)
+    }
+
     fn subscription(&self) -> Subscription<Message> {
+        let animation_ticks = if self.animations_running() {
+            iced::time::every(Duration::from_millis(16)).map(|_| Message::AnimationFrame(Instant::now()))
+        } else { Subscription::none() };
         Subscription::batch([
             iced::time::every(Duration::from_millis(160)).map(|_| Message::Poll),
             event::listen_with(handle_runtime_event),
+            animation_ticks,
         ])
     }
 
@@ -163,33 +286,36 @@ impl Latch {
         match message {
             Message::QueryChanged(query) => {
                 if self.query != query {
+                    let was_empty = self.query.trim().is_empty();
                     self.query = query;
                     self.selected = 0;
+                    if was_empty && !self.query.trim().is_empty() {
+                        self.results_animation = Animation::new(0.0).duration(Duration::from_millis(170))
+                            .easing(Easing::EaseOutCubic).go(1.0, Instant::now());
+                    }
+                    self.selection_animation = Animation::new(0.0).duration(Duration::from_millis(150))
+                        .easing(Easing::EaseOutCubic);
                     self.rebuild_filter();
                     self.request_visible_icons();
                     self.resize_task()
-                } else {
-                    Task::none()
-                }
+                } else { Task::none() }
             }
             Message::ClearQuery => {
-                self.query.clear();
-                self.selected = 0;
-                self.filtered.clear();
-                Task::batch([
-                    self.resize_task(),
-                    widget::operation::focus(widget::Id::new(SEARCH_INPUT_ID)),
-                ])
+                self.query.clear(); self.selected = 0; self.filtered.clear();
+                self.results_animation = Animation::new(1.0).duration(Duration::from_millis(130))
+                    .easing(Easing::EaseOutCubic).go(0.0, Instant::now());
+                Task::batch([self.resize_task(), widget::operation::focus(widget::Id::new(SEARCH_INPUT_ID))])
             }
             Message::Poll => self.poll_background(),
             Message::MoveUp => {
                 self.selected = self.selected.saturating_sub(1);
-                self.request_visible_icons();
-                Task::none()
+                self.selection_animation.go_mut(self.selected as f32, Instant::now());
+                self.request_visible_icons(); Task::none()
             }
             Message::MoveDown => {
                 if !self.filtered.is_empty() {
                     self.selected = (self.selected + 1).min(self.filtered.len() - 1);
+                    self.selection_animation.go_mut(self.selected as f32, Instant::now());
                     self.request_visible_icons();
                 }
                 Task::none()
@@ -197,14 +323,35 @@ impl Latch {
             Message::LaunchSelected => self.launch_index(self.selected),
             Message::Launch(index) => self.launch_index(index),
             Message::Hotkey => self.toggle_palette(),
+            Message::ToggleSettings => {
+                self.settings_open = !self.settings_open;
+                self.settings_animation.go_mut(if self.settings_open { 1.0 } else { 0.0 }, Instant::now());
+                self.resize_task()
+            }
+            Message::SetTheme(theme) => {
+                if self.theme != theme {
+                    self.previous_theme = self.theme; self.theme = theme;
+                    self.theme_animation = Animation::new(0.0).duration(Duration::from_millis(220))
+                        .easing(Easing::EaseOutCubic).go(1.0, Instant::now());
+                    save_preferences(self.theme, self.layout);
+                }
+                Task::none()
+            }
+            Message::SetLayout(layout) => {
+                if self.layout != layout {
+                    self.layout = layout; save_preferences(self.theme, self.layout);
+                    self.request_visible_icons(); self.resize_task()
+                } else { Task::none() }
+            }
+            Message::AnimationFrame(at) => {
+                self.animation_time = at;
+                if self.settings_animation.is_animating(at) { self.resize_task() } else { Task::none() }
+            }
             Message::DragWindow => match self.window_id {
                 Some(id) => window::drag(id),
                 None => Task::none(),
             },
-            Message::WindowId(id) => {
-                self.window_id = id;
-                Task::none()
-            }
+            Message::WindowId(id) => { self.window_id = id; self.resize_task() }
             Message::WindowFocused(id, focused) => {
                 if self.window_id == Some(id) {
                     self.window_focused = focused;
@@ -325,13 +472,12 @@ impl Latch {
         self.selected = 0;
     }
 
+    fn layout_spec(&self) -> LayoutSpec { self.layout.spec() }
+
     fn visible_start(&self) -> usize {
-        if self.filtered.len() <= MAX_VISIBLE_RESULTS {
-            0
-        } else {
-            self.selected
-                .saturating_sub(MAX_VISIBLE_RESULTS / 2)
-                .min(self.filtered.len() - MAX_VISIBLE_RESULTS)
+        let visible = self.layout_spec().max_results;
+        if self.filtered.len() <= visible { 0 } else {
+            self.selected.saturating_sub(visible / 2).min(self.filtered.len() - visible)
         }
     }
 
@@ -340,7 +486,7 @@ impl Latch {
             .filtered
             .iter()
             .skip(self.visible_start())
-            .take(MAX_VISIBLE_RESULTS)
+            .take(self.layout_spec().max_results)
             .copied()
             .collect();
 
@@ -387,7 +533,7 @@ impl Latch {
 
     fn resize_task(&self) -> Task<Message> {
         match self.window_id {
-            Some(id) => window::resize(id, Size::new(WINDOW_WIDTH, self.desired_height())),
+            Some(id) => window::resize(id, Size::new(self.layout_spec().width, self.desired_height())),
             None => Task::none(),
         }
     }
@@ -411,17 +557,14 @@ impl Latch {
     }
 
     fn desired_height(&self) -> f32 {
-        if self.query.trim().is_empty() {
-            return BASE_HEIGHT;
-        }
-
-        let rows = if self.indexing {
-            1
-        } else {
-            self.filtered.len().clamp(1, MAX_VISIBLE_RESULTS)
+        let spec = self.layout_spec();
+        let results_height = if self.query.trim().is_empty() { 0.0 } else {
+            let rows = if self.indexing { 1 } else { self.filtered.len().clamp(1, spec.max_results) };
+            12.0 + rows as f32 * spec.row_height
         };
-
-        (BASE_HEIGHT + 12.0 + rows as f32 * RESULT_HEIGHT).min(WINDOW_MAX_HEIGHT)
+        let progress = self.settings_animation.interpolate_with(|v| v, self.animation_time).clamp(0.0, 1.0);
+        let settings_height = if self.settings_open || progress > 0.01 { 104.0 * progress } else { 0.0 };
+        (spec.base_height + results_height + settings_height).min(520.0)
     }
 
     fn launch_index(&mut self, position: usize) -> Task<Message> {
@@ -432,6 +575,8 @@ impl Latch {
         let path = self.apps[app_index].launch_path.clone();
         if shell_open(&path) {
             self.persist_pending_position();
+            self.settings_open = false;
+            self.settings_animation.go_mut(0.0, Instant::now());
             self.query.clear();
             self.filtered.clear();
             self.selected = 0;
@@ -445,6 +590,8 @@ impl Latch {
     fn toggle_palette(&mut self) -> Task<Message> {
         if self.window_focused {
             self.persist_pending_position();
+            self.settings_open = false;
+            self.settings_animation.go_mut(0.0, Instant::now());
             self.window_focused = false;
             self.query.clear();
             self.filtered.clear();
@@ -455,6 +602,8 @@ impl Latch {
             ])
         } else {
             self.window_focused = true;
+            self.settings_open = false;
+            self.settings_animation.go_mut(0.0, Instant::now());
             self.query.clear();
             self.filtered.clear();
             self.selected = 0;
@@ -468,183 +617,185 @@ impl Latch {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        let now = self.animation_time;
+        let theme_t = self.theme_animation.interpolate_with(|v| v, now).clamp(0.0, 1.0);
+        let palette = self.previous_theme.palette().mix(self.theme.palette(), theme_t);
+        let spec = self.layout_spec();
+        let settings_t = self.settings_animation.interpolate_with(|v| v, now).clamp(0.0, 1.0);
+        let results_t = self.results_animation.interpolate_with(|v| v, now).clamp(0.0, 1.0);
+        let animated_selection = self.selection_animation.interpolate_with(|v| v, now);
+
+        let input_palette = palette;
         let search_input = text_input("Search applications", &self.query)
             .id(widget::Id::new(SEARCH_INPUT_ID))
             .on_input(Message::QueryChanged)
             .on_submit(Message::LaunchSelected)
-            .font(UI_FONT)
-            .size(19)
-            .padding([6, 0])
-            .width(Length::Fill)
-            .style(|_theme, status| {
+            .font(UI_FONT).size(spec.search_size).padding([6, 0]).width(Length::Fill)
+            .style(move |_theme, status| {
                 let border_color = if matches!(status, text_input::Status::Focused { .. }) {
-                    BORDER_FOCUS
-                } else {
-                    TRANSPARENT
-                };
-
+                    input_palette.focus
+                } else { Color::TRANSPARENT };
                 text_input::Style {
-                    background: Background::Color(TRANSPARENT),
-                    border: Border {
-                        color: border_color,
-                        width: 0.0,
-                        radius: 0.0.into(),
-                    },
-                    icon: MUTED,
-                    placeholder: MUTED,
-                    value: TEXT,
-                    selection: ACCENT,
+                    background: Background::Color(Color::TRANSPARENT),
+                    border: Border { color: border_color, width: 0.0, radius: 0.0.into() },
+                    icon: input_palette.muted, placeholder: input_palette.muted,
+                    value: input_palette.text, selection: input_palette.accent,
                 }
             });
 
         let clear_control: Element<'_, Message> = if self.query.is_empty() {
-            space().width(Length::Fixed(24.0)).into()
+            space().width(Length::Fixed(18.0)).into()
         } else {
-            button(text("×").font(UI_FONT).size(19).color(MUTED))
-                .on_press(Message::ClearQuery)
-                .padding([3, 7])
-                .style(|_theme, status| button_style(status, TRANSPARENT))
+            let p = palette;
+            button(text("×").font(UI_FONT).size(18).color(p.muted))
+                .on_press(Message::ClearQuery).padding([3, 7])
+                .style(move |_, status| button_style(status, p.hover.scale_alpha(0.0), p.text))
                 .into()
         };
 
-        let search_row = row![
-            text("⌕").font(UI_FONT).size(24).color(MUTED),
-            search_input,
-            clear_control,
-        ]
-        .spacing(10)
-        .align_y(alignment::Vertical::Center);
+        let p = palette;
+        let settings_control: Element<'_, Message> = button(text("⚙").font(UI_FONT).size(16).color(p.muted))
+            .on_press(Message::ToggleSettings).padding([4, 8])
+            .style(move |_, status| {
+                let bg = if status == button::Status::Hovered || status == button::Status::Pressed {
+                    p.hover
+                } else { Color::TRANSPARENT };
+                button_style(status, bg, p.text)
+            })
+            .into();
+
+        let search_row = row![text("⌕").font(UI_FONT).size(24).color(palette.muted), search_input, clear_control, settings_control]
+            .spacing(9).align_y(alignment::Vertical::Center);
 
         let search_surface = widget::mouse_area(
-            container(search_row)
-                .width(Length::Fill)
-                .padding([9, 14])
-                .style(|_| container_style(SURFACE, BORDER, 13.0)),
+            container(search_row).width(Length::Fill).padding([9, 14])
+                .style(move |_| container_style(palette.surface, palette.border, 13.0)),
         )
         .on_press(Message::DragWindow)
         .interaction(iced::mouse::Interaction::Grab);
 
-        let mut content = column![search_surface]
-            .width(Length::Fill)
-            .spacing(9);
+        let mut content = column![search_surface].width(Length::Fill).spacing(spec.gap);
+
+        if self.settings_open || settings_t > 0.01 {
+            let alpha = settings_t.max(0.04);
+            let muted = palette.muted.scale_alpha(alpha);
+            let mut themes = row![].spacing(5);
+            for preset in ThemePreset::ALL {
+                let chosen = preset == self.theme;
+                let p = palette;
+                let chip = button(text(preset.label()).font(UI_FONT).size(11)
+                    .color(if chosen { p.text.scale_alpha(alpha) } else { muted }))
+                    .on_press(Message::SetTheme(preset)).padding([6, 8])
+                    .style(move |_, status| {
+                        let bg = if chosen { p.selected.scale_alpha(alpha) }
+                            else if status == button::Status::Hovered { p.hover.scale_alpha(alpha) }
+                            else { p.surface.scale_alpha(alpha * 0.65) };
+                        button_style(status, bg, p.text.scale_alpha(alpha))
+                    });
+                themes = themes.push(chip);
+            }
+            let mut layouts = row![].spacing(5);
+            for style in LayoutStyle::ALL {
+                let chosen = style == self.layout;
+                let p = palette;
+                let chip = button(text(style.label()).font(UI_FONT).size(11)
+                    .color(if chosen { p.text.scale_alpha(alpha) } else { muted }))
+                    .on_press(Message::SetLayout(style)).padding([6, 8])
+                    .style(move |_, status| {
+                        let bg = if chosen { p.selected.scale_alpha(alpha) }
+                            else if status == button::Status::Hovered { p.hover.scale_alpha(alpha) }
+                            else { p.surface.scale_alpha(alpha * 0.65) };
+                        button_style(status, bg, p.text.scale_alpha(alpha))
+                    });
+                layouts = layouts.push(chip);
+            }
+            let settings_panel = column![
+                text("THEME").font(UI_FONT).size(10).color(muted),
+                themes,
+                text("LAYOUT").font(UI_FONT).size(10).color(muted),
+                layouts,
+            ].spacing(7);
+
+            content = content.push(
+                container(settings_panel).width(Length::Fill).padding([9, 12])
+                    .style(move |_| container_style(palette.surface.scale_alpha(alpha), palette.border.scale_alpha(alpha), 11.0)),
+            );
+        }
 
         if !self.query.trim().is_empty() {
             if self.indexing {
-                content = content.push(
-                    container(text("Finding applications…")
-                        .font(UI_FONT)
-                        .size(13)
-                        .color(MUTED))
-                    .padding([10, 11]),
-                );
+                content = content.push(container(text("Finding applications…").font(UI_FONT).size(13)
+                    .color(palette.muted.scale_alpha(results_t.max(0.15)))).padding([10, 11]));
             } else if self.filtered.is_empty() {
-                content = content.push(
-                    container(text("No matching applications")
-                        .font(UI_FONT)
-                        .size(13)
-                        .color(MUTED))
-                    .padding([10, 11]),
-                );
+                content = content.push(container(text("No matching applications").font(UI_FONT).size(13)
+                    .color(palette.muted.scale_alpha(results_t.max(0.15)))).padding([10, 11]));
             } else {
-                let mut results = column![]
-                    .width(Length::Fill)
-                    .spacing(3);
-
+                let mut results = column![].width(Length::Fill).spacing(3);
                 let start = self.visible_start();
-                let end = self.filtered.len().min(start + MAX_VISIBLE_RESULTS);
-
+                let end = self.filtered.len().min(start + spec.max_results);
                 for position in start..end {
                     let app_index = self.filtered[position];
                     let app = &self.apps[app_index];
-                    let selected = position == self.selected;
-
+                    let distance = (animated_selection - position as f32).abs();
+                    let selected_weight = (1.0 - distance).clamp(0.0, 1.0);
+                    let row_bg = palette.surface.mix(palette.selected, selected_weight);
+                    let p = palette;
                     let icon_element: Element<'_, Message> =
                         if let Some(handle) = app.icon_handle.as_ref() {
-                            image(handle.clone())
-                                .width(Length::Fixed(26.0))
-                                .height(Length::Fixed(26.0))
+                            image(handle.clone()).width(Length::Fixed(spec.icon_size))
+                                .height(Length::Fixed(spec.icon_size))
                                 .content_fit(iced::ContentFit::ScaleDown)
-                                .filter_method(image::FilterMethod::Linear)
-                                .into()
+                                .filter_method(image::FilterMethod::Linear).into()
                         } else {
-                            container(
-                                text("◈")
-                                    .font(UI_FONT)
-                                    .size(19)
-                                    .color(MUTED),
-                            )
-                            .width(Length::Fixed(26.0))
-                            .height(Length::Fixed(26.0))
-                            .center(26)
-                            .style(|_| container_style(SURFACE_HOVER, TRANSPARENT, 8.0))
-                            .into()
+                            container(text("◈").font(UI_FONT).size(spec.icon_size * 0.68).color(p.muted))
+                                .width(Length::Fixed(spec.icon_size))
+                                .height(Length::Fixed(spec.icon_size)).center(spec.icon_size)
+                                .style(move |_| container_style(p.hover, Color::TRANSPARENT, 8.0)).into()
                         };
-
                     let row_content = row![
                         icon_element,
-                        text(app.name.as_str())
-                            .font(UI_FONT)
-                            .size(15)
-                            .color(TEXT),
+                        text(app.name.as_str()).font(UI_FONT).size(spec.text_size)
+                            .color(palette.text.scale_alpha(results_t.max(0.3))),
                         space().width(Length::Fill),
-                    ]
-                    .spacing(11)
-                    .align_y(alignment::Vertical::Center);
-
-                    let result_button = button(row_content)
-                        .width(Length::Fill)
-                        .padding([6, 10])
-                        .on_press(Message::Launch(position))
-                        .style(move |_theme, status| {
-                            let background = if selected {
-                                SURFACE_SELECTED
-                            } else if status == button::Status::Hovered {
-                                SURFACE_HOVER
-                            } else {
-                                TRANSPARENT
-                            };
-                            button_style(status, background)
+                    ].spacing(spec.gap + 3.0).align_y(alignment::Vertical::Center);
+                    let result = button(row_content).width(Length::Fill)
+                        .padding(spec.row_padding).on_press(Message::Launch(position))
+                        .style(move |_, status| {
+                            let bg = if status == button::Status::Hovered || status == button::Status::Pressed {
+                                p.hover.mix(row_bg, 0.35)
+                            } else { row_bg };
+                            button_style(status, bg.scale_alpha(results_t.max(0.3)), p.text)
                         });
-
-                    results = results.push(result_button);
+                    results = results.push(result);
                 }
-
-                content = content.push(
-                    container(results)
-                        .width(Length::Fill)
-                        .padding([2, 0]),
-                );
+                content = content.push(container(results).width(Length::Fill).padding([2, 0]));
             }
         }
 
-        container(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(12)
-            .style(|_| container_style(BG, TRANSPARENT, 0.0))
+        container(content).width(Length::Fill).height(Length::Fill).padding(12)
+            .style(move |_| container_style(palette.background, Color::TRANSPARENT, 0.0))
             .into()
     }
-}
 
 fn container_style(background: Color, border_color: Color, radius: f32) -> container::Style {
     container::Style {
-        text_color: Some(TEXT),
+        text_color: None,
         background: Some(Background::Color(background)),
         border: Border {
             color: border_color,
-            width: if border_color == TRANSPARENT { 0.0 } else { 1.0 },
+            width: if border_color == Color::TRANSPARENT { 0.0 } else { 1.0 },
             radius: radius.into(),
         },
         ..Default::default()
     }
 }
 
-fn button_style(_status: button::Status, background: Color) -> button::Style {
+fn button_style(_status: button::Status, background: Color, text_color: Color) -> button::Style {
     button::Style {
         background: Some(Background::Color(background)),
-        text_color: TEXT,
+        text_color,
         border: Border {
-            color: TRANSPARENT,
+            color: Color::TRANSPARENT,
             width: 0.0,
             radius: 9.0.into(),
         },
@@ -679,6 +830,35 @@ fn handle_runtime_event(
             _ => None,
         },
         _ => None,
+    }
+}
+
+fn preferences_file() -> Option<PathBuf> {
+    let app_data = std::env::var_os("APPDATA")?;
+    Some(PathBuf::from(app_data).join("LATCH").join("preferences.txt"))
+}
+fn load_preferences() -> (ThemePreset, LayoutStyle) {
+    let Some(path) = preferences_file() else { return (ThemePreset::Graphite, LayoutStyle::Standard); };
+    let Ok(contents) = fs::read_to_string(path) else { return (ThemePreset::Graphite, LayoutStyle::Standard); };
+    let mut theme = ThemePreset::Graphite;
+    let mut layout = LayoutStyle::Standard;
+    for line in contents.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            match key.trim() {
+                "theme" => theme = ThemePreset::parse(value.trim()).unwrap_or(theme),
+                "layout" => layout = LayoutStyle::parse(value.trim()).unwrap_or(layout),
+                _ => {}
+            }
+        }
+    }
+    (theme, layout)
+}
+fn save_preferences(theme: ThemePreset, layout: LayoutStyle) {
+    let Some(path) = preferences_file() else { return; };
+    let Some(parent) = path.parent() else { return; };
+    if fs::create_dir_all(parent).is_ok() {
+        let contents = format!("theme={}\nlayout={}\n", theme.key(), layout.key());
+        let _ = fs::write(path, contents);
     }
 }
 
@@ -870,10 +1050,10 @@ fn shell_open(path: &std::path::Path) -> bool {
 
 pub fn run() -> iced::Result {
     let window_settings = window::Settings {
-        size: Size::new(WINDOW_WIDTH, BASE_HEIGHT),
+        size: Size::new(680.0, 76.0),
         position: window::Position::SpecificWith(initial_window_position),
         min_size: Some(Size::new(WINDOW_WIDTH, BASE_HEIGHT)),
-        max_size: Some(Size::new(WINDOW_WIDTH, WINDOW_MAX_HEIGHT)),
+        max_size: Some(Size::new(840.0, 520.0)),
         visible: true,
         resizable: false,
         closeable: true,
