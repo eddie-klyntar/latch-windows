@@ -1,17 +1,17 @@
+<p align="center"><img src="branding/hero.svg" alt="LATCH custom hero banner" width="100%" /></p>
+
 <div align="center">
-  <h1>LATCH</h1>
-  <p><strong>A lightweight Windows command palette in Rust, with application discovery, a global hotkey and configurable themes and layouts.</strong></p>
-  <p>
-    <img alt="Platform: Windows" src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" />
-    <img alt="Stack: Rust" src="https://img.shields.io/badge/Stack-Rust-000000?style=for-the-badge&logo=rust&logoColor=white" />
-    <img alt="Stack: Iced" src="https://img.shields.io/badge/Stack-Iced-6E7781?style=for-the-badge" />
-    <img alt="Status: v0.0.0.13" src="https://img.shields.io/badge/Status-v0.0.0.13-0E8A16?style=for-the-badge" />
-  </p>
-  <p>
-    <img alt="GitHub stars" src="https://img.shields.io/github/stars/eddie-klyntar/latch-windows?style=flat-square" />
-    <img alt="Open issues" src="https://img.shields.io/github/issues/eddie-klyntar/latch-windows?style=flat-square" />
-    <img alt="Last commit" src="https://img.shields.io/github/last-commit/eddie-klyntar/latch-windows?style=flat-square" />
-  </p>
+  <img alt="Platform: Windows" src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" />
+  <img alt="Stack: Rust" src="https://img.shields.io/badge/Stack-Rust-000000?style=for-the-badge&logo=rust&logoColor=white" />
+  <img alt="Stack: Iced" src="https://img.shields.io/badge/Stack-Iced-6E7781?style=for-the-badge" />
+  <img alt="Status: v0.0.0.13" src="https://img.shields.io/badge/Status-v0.0.0.13-0E8A16?style=for-the-badge" />
+  <img alt="GitHub stars" src="https://img.shields.io/github/stars/eddie-klyntar/latch-windows?style=flat-square" />
+  <img alt="Open issues" src="https://img.shields.io/github/issues/eddie-klyntar/latch-windows?style=flat-square" />
+  <img alt="Last commit" src="https://img.shields.io/github/last-commit/eddie-klyntar/latch-windows?style=flat-square" />
+  <img alt="GitHub forks" src="https://img.shields.io/github/forks/eddie-klyntar/latch-windows?style=flat-square" />
+  <img alt="GitHub watchers" src="https://img.shields.io/github/watchers/eddie-klyntar/latch-windows?style=flat-square" />
+  <img alt="Top language" src="https://img.shields.io/github/languages/top/eddie-klyntar/latch-windows?style=flat-square" />
+  <img alt="Monthly commit activity" src="https://img.shields.io/github/commit-activity/m/eddie-klyntar/latch-windows?style=flat-square" />
 </div>
 
 ---
