@@ -18,6 +18,40 @@
 
 ---
 
+## Command-palette experience
+
+LATCH is built to make launching and switching tasks feel immediate: invoke the palette, type a query, move through results and launch—without opening a heavyweight application shell.
+
+### Interaction model
+
+```mermaid
+flowchart LR
+ A[Global hotkey] --> B[Search palette]
+ B --> C[Filter discovered apps]
+ C --> D[Keyboard selection]
+ D --> E[Launch target]
+ F[Appearance settings] --> G[Theme and layout preferences]
+ G --> B
+```
+
+### Appearance catalogue
+
+| Dimension | Included choices |
+|---|---|
+| Themes | Graphite, OLED, Nord, Dracula, Fluent Light, Warm Slate |
+| Layouts | Compact, Standard, Expanded, Spotlight |
+| Motion | Eased selection, result reveal and settings transitions |
+| Rendering | TinySkia software renderer |
+
+### Performance philosophy
+
+Animation ticks run only while a transition is active; preferences are written only when changed. The custom product mark is generated at build time rather than adding a runtime icon-rendering dependency.
+
+### Build note
+
+The documented CI path builds the x64 Windows executable with the MSVC target. Check the latest Actions run and release artifacts for the current build result rather than assuming every commit has produced a passing binary.
+
+
 A lightweight Windows command palette built in Rust.
 
 **Application version:** 0.0.0.13
