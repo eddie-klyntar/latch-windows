@@ -16,6 +16,9 @@
   <img alt="Monthly commit activity" src="https://img.shields.io/github/commit-activity/m/eddie-klyntar/latch-windows?style=flat-square" />
 </div>
 
+<p align="center"><img src="branding/project-map.svg" alt="LATCH project profile infographic" width="100%" /></p>
+
+
 ---
 
 ## Command-palette experience
