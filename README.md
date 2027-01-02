@@ -1,6 +1,8 @@
 <p align="center"><img src="branding/hero.svg" alt="LATCH custom hero banner" width="100%" /></p>
 
 <div align="center">
+  <h1><img src="branding/logo.svg" width="48" height="48" alt="" /> LATCH</h1>
+  <p><strong>A lightweight Windows command palette in Rust, with application discovery, a global hotkey and configurable themes and layouts.</strong></p>
   <img alt="Platform: Windows" src="https://img.shields.io/badge/Platform-Windows-0078D6?style=for-the-badge&logo=windows&logoColor=white" />
   <img alt="Stack: Rust" src="https://img.shields.io/badge/Stack-Rust-000000?style=for-the-badge&logo=rust&logoColor=white" />
   <img alt="Stack: Iced" src="https://img.shields.io/badge/Stack-Iced-6E7781?style=for-the-badge" />
